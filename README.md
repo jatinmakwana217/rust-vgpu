@@ -1,0 +1,80 @@
+# RustVGPU (`vgpu`)
+
+An **open-source, zero-dependency virtual (software) GPU written from scratch in Rust**.
+
+Designed to model real GPU architecture while extracting high performance from ordinary CPUs via **runtime AVX2+FMA SIMD dispatch**, **multi-core workgroup scheduling**, **sparse 4 GiB / 8 GiB demand-paged VRAM**, and **FP16 / INT8 reduced-precision compute**.
+
+## Honest Expectations
+
+- **VRAM capacity (4 GiB / 8 GiB):** Fully real inside the virtual address space, backed lazily in **2 MiB pages** by host system RAM (with page reclamation on free). Untouched pages consume **0 bytes** of physical RAM.
+- **Compute speed:** A software GPU runs on your host CPU cores, not thousands of physical GPU cores. It will **not** beat a physical RTX-class GPU on raw teraflops — no software can bypass physical silicon limits. Where `RustVGPU` excels is **zero-hardware portability, open-source transparency, custom architectures, learning, prototyping AI/graphics pipelines, and squeezed CPU SIMD performance**.
+
+## Features
+
+| Subsystem | Module | Highlights |
+| --- | --- | --- |
+| **Hybrid VRAM** | `src/memory.rs` | `Standard4GiB` / `Power8GiB` / `Ultra16GiB` / `Compact64MiB` / `Custom` profiles, 2 MiB sparse demand-paged buffers **plus** 64-byte aligned zero-copy slabs |
+| **Reduced Precision** | `src/precision.rs` | Hardware **`F16C`** `f16` (2×), symmetric `i8` / Q8 (4×), and `ggml`-compatible **`Q4_0` 4-bit block quantization (7.11× smaller)** |
+| **SIMD Compute Engine** | `src/compute.rs` | Runtime `AVX2 + FMA + F16C` detection (scalar fallback), `6×16` / `4×16` packed **SGEMM**, AVX2 **`Q8` `dot4`**, AVX2 **`Q4_0` `dot4`**, hardware **`F16C`** slice convert, 4× unrolled **VecFMA**, **RMSNorm**, **RoPE**, **SwiGLU**, **GELU**, **Softmax**, **LayerNorm** |
+| **GGUF Loader** | `src/gguf.rs` | Zero-dependency GGUF v2/v3 parser (metadata, architecture, tensor directory, `F32`/`F16`/`Q4_0`/`Q8_0` layouts) |
+| **GQA Q8 / Q4_0 Transformer** | `src/llm.rs` | Decoder-only Transformer with **Grouped-Query Attention (`8/2`, 4× smaller KV-cache)**, RoPE, SwiGLU, and selectable **`Q8` or `Q4_0`** weights |
+| **Image Gen (Causal-MMDiT)** | `src/image_gen.rs` | `Qwen-Image-2.1`-inspired Single-Stream Causal-MMDiT, hybrid attention w/ prefix KV-cache reuse, Euler Flow-Matching (`8`-step Turbo), 16× 64-ch RGBA VAE decoder |
+| **RGBA PNG Encoder** | `src/png.rs` | Zero-dependency 32-bit RGBA PNG + Base64 encoder (stored DEFLATE, CRC32, Adler-32) |
+| **OpenAI-Compat HTTP Service** | `src/server.rs` | Zero-dependency HTTP/1.1 API (`GET /`, `/health`, `/v1/models`, `/v1/gpu/status`, `POST /v1/gpu/benchmark`, `POST /v1/chat/completions` w/ SSE, **`POST /v1/images/generations`**, `GET /v1/images/<id>.png`) |
+| **SIMT Shader VM** | `src/isa.rs` | Programmable register-based bytecode VM (`f0..f15`, `u0..u7`), shared workgroup memory, `Barrier` sync |
+| **3D Rasterizer** | `src/raster.rs` | Zero-copy slab render targets, perspective transform, backface culling, barycentric rasterization, `f32` Z-buffer, Lambertian lighting, PPM output |
+
+## Connecting Real `Qwen-Image-2.1` or Coding Models
+
+Full **`Qwen-Image-2.1`** weights are ~33 GB (`Qwen3-VL-8B` + 7B 32-layer DiT + 64-ch RGBA VAE), so they require a real GPU server rather than a CPU-only VM. By default, `RustVGPU-7` runs compact deterministic demo weights inside its VRAM slabs so the full pipeline works standalone. To connect real hosted or local GPU servers:
+
+```bash
+# Real coding LLM bridge (Ollama / llama.cpp / vLLM / OpenAI-compatible)
+export UPSTREAM_API_URL="http://127.0.0.1:11434/v1/chat/completions"
+export UPSTREAM_MODEL="qwen2.5-coder:1.5b"
+
+# Real Qwen-Image-2.1 bridge (Diffusers / vLLM-Omni / ComfyUI OpenAI-compatible endpoint)
+export IMAGE_UPSTREAM_URL="http://<gpu-host>:8000/v1/images/generations"
+export IMAGE_UPSTREAM_MODEL="Qwen-Image-2.1"
+
+cargo run --release -- --serve --port 8080 --profile 16gb
+```
+
+## Benchmarks (4-core Intel Xeon @ 2.30 GHz)
+
+| Workload | v0.2.0 | v0.3.0 | v0.4.0 | v0.5.0 | v0.6.0 | v0.7.0 (`16 GiB`) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **SGEMM `1024×1024×1024` FP32** | `24.24 GFLOPS` | `85.62 GFLOPS` | `88.12 GFLOPS` | `90.77 GFLOPS` | `100.38 GFLOPS` | `83.53 GFLOPS` |
+| **MatMulQ8 `512×512×512` INT8** | `5.97 GOPS` | `6.26 GOPS` | `99.72 GOPS` | `74.26 GOPS` | `66.46 GOPS` | `63.62 GOPS` (4× smaller) |
+| **MatMulQ4 `512×512×512` Q4_0** | — | — | — | `21.44 GOPS` | `26.18 GOPS` | `15.74–26.18 GOPS` (**7.11× smaller**) |
+| **VecFMA `4M` floats (`64 MiB`)** | `0.21 GB/s` | `23.81 GB/s` | `20.06 GB/s` | `24.95 GB/s` | `22.00 GB/s` | **`32.79 GB/s`** (`2.05 ms`) |
+| **LLM GQA Q8 (`2.36M` params)** | — | — | `46.1 tok/s` | `33.1 tok/s` | `45.3 tok/s` | **`47.0 tok/s`** (`2.19 MiB` + `1.00 MiB` KV) |
+| **LLM GQA Q4_0 (`2.36M` params)** | — | — | — | — | `53.5 tok/s` | **`58.7 tok/s`** (`1.23 MiB` + `1.00 MiB` KV) |
+| **ImageDiT (`256×256`, 8-step RGBA)** | — | — | — | — | — | **`812.68 ms`** (`KV reused 7×`) |
+| **Real `Qwen2.5-Coder-1.5B` Q4_0** | — | — | — | — | — | **`15.9 tok/s`** gen / **`30.7 tok/s`** prompt |
+| **3D Lit Cube (`512×512`)** | `30.06 ms` | `4.63 ms` | `4.73 ms` | `4.54 ms` | `4.97 ms` | **`4.54 ms`** |
+
+## Quick Start
+
+```bash
+# Run all unit tests (12/12)
+cargo test
+
+# Run full benchmark suite (4 GiB, 8 GiB, or 16 GiB profile)
+cargo run --release -- --profile 16gb
+
+# Inspect any real .gguf coding model header & tensor table
+cargo run --release -- --inspect-gguf models/qwen2.5-coder-1.5b-instruct-q4_0.gguf
+
+# Start the standalone RustVGPU-7 web dashboard & API (no external models required)
+cargo run --release -- --serve --port 8080 --profile 16gb
+
+# Start RustVGPU-7 paired with local Qwen2.5-Coder-1.5B-Instruct (Q4_0) via llama-server
+./start_ai.sh
+```
+
+> **Note:** Large downloaded weights (`models/*.gguf`) and the `runtime/` binary folder are excluded from git via `.gitignore`.
+
+## License
+
+[MIT](LICENSE)

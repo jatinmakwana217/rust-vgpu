@@ -1,0 +1,16 @@
+[package]
+name = "vgpu"
+version = "0.7.0"
+edition = "2024"
+license = "MIT"
+description = "Open-source, zero-dependency virtual (software) GPU in Rust with 4 GiB / 8 GiB sparse paged VRAM, AVX2+FMA compute kernels, FP16/INT8 precision, SIMT shader VM, and 3D rasterizer."
+keywords = ["gpu", "virtual-gpu", "simd", "rasterizer", "compute"]
+categories = ["graphics", "emulators", "science"]
+
+[lib]
+name = "vgpu"
+path = "src/lib.rs"
+
+[[bin]]
+name = "vgpu"
+path = "src/main.rs"
