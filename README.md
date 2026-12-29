@@ -36,6 +36,27 @@ MODEL_TIER=3b docker compose up --build
 ```
 Models and runtime are cached in `./models` and `./runtime` volumes.
 
+### Option D — Host Full System on Cloudflare (Workers AI + Tunnel)
+Deploy the full multi-model **AI Coding Agent Studio**, **live HTML preview**, **FLUX.1 / SDXL image generation**, **embeddings**, and **OpenAI-compatible API** globally on Cloudflare's free/serverless edge (see [`cloudflare/README.md`](cloudflare/README.md)):
+```bash
+cd cloudflare
+npm install
+npx wrangler login
+npx wrangler deploy
+```
+Supported Cloudflare Workers AI models built right in:
+- **Coding / Reasoning LLMs:** `qwen2.5-coder-32b-instruct`, `deepseek-r1-distill-qwen-32b`, `llama-3.3-70b-instruct-fp8-fast`, `llama-3.1-8b-instruct-fast`, `qwq-32b`
+- **Image Generation:** `flux-1-schnell`, `stable-diffusion-xl-base-1.0`, `stable-diffusion-xl-lightning`
+- **Embeddings:** `bge-base-en-v1.5`, `bge-small-en-v1.5`
+- **Hybrid Bridge:** Expose your own local `rust-vgpu` server with `bash scripts/cloudflare_tunnel.sh http://127.0.0.1:8080` and set `ORIGIN_VGPU_URL` in Cloudflare.
+
+### Local GGUF Model Tiers (`MODEL_TIER`)
+- `1.5b` — `Qwen2.5-Coder-1.5B-Instruct (Q4_0)` (~1.0 GB, fastest)
+- `3b` — `Qwen2.5-Coder-3B-Instruct (Q4_K_M)` (~2.0 GB, default balanced)
+- `7b` — `Qwen2.5-Coder-7B-Instruct (Q4_K_M)` (~4.5 GB, best coding)
+- `qwen3-1.7b` — `Qwen3-1.7B (Q8_0)` (~1.75 GB, reasoning + coding)
+- `qwen3-4b` — `Qwen3-4B (Q4_K_M)` (~2.4 GB, strong reasoning + coding)
+
 ### GitHub Actions CI
 Every push to `main` runs [`.github/workflows/ci.yml`](.github/workflows/ci.yml): `cargo test`, `cargo build --release`, live `16 GiB` benchmarks, shell script syntax checks, Gradio smoke tests, and uploads the compiled **`rust-vgpu-linux-x64`** binary artifact.
 

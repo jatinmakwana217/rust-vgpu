@@ -1,0 +1,14 @@
+{
+  "name": "rust-vgpu-cloudflare-studio",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Cloudflare Workers AI full-stack hosting for RustVGPU: multi-model Coding AI Agent, live HTML preview, FLUX/SDXL image generation, embeddings, and OpenAI-compatible API.",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}

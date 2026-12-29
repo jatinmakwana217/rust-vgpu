@@ -12,34 +12,40 @@ CTX_SIZE="${CTX_SIZE:-8192}"
 THREADS="${THREADS:-$(nproc)}"
 
 case "$MODEL_TIER" in
-  1.5b|1.5B)
+  1.5b|1.5B|coder-1.5b)
     DEFAULT_MODEL="$DIR/models/qwen2.5-coder-1.5b-instruct-q4_0.gguf"
     DEFAULT_ALIAS="qwen2.5-coder-1.5b-instruct"
     ;;
-  3b|3B)
+  3b|3B|coder-3b)
     DEFAULT_MODEL="$DIR/models/qwen2.5-coder-3b-instruct-q4_k_m.gguf"
     DEFAULT_ALIAS="qwen2.5-coder-3b-instruct"
     ;;
-  7b|7B)
+  7b|7B|coder-7b)
     DEFAULT_MODEL="$DIR/models/qwen2.5-coder-7b-instruct-q4_k_m.gguf"
     DEFAULT_ALIAS="qwen2.5-coder-7b-instruct"
     ;;
+  qwen3-1.7b|1.7b)
+    DEFAULT_MODEL="$DIR/models/Qwen3-1.7B-Q8_0.gguf"
+    DEFAULT_ALIAS="qwen3-1.7b"
+    ;;
+  qwen3-4b|4b)
+    DEFAULT_MODEL="$DIR/models/Qwen3-4B-Q4_K_M.gguf"
+    DEFAULT_ALIAS="qwen3-4b"
+    ;;
   *)
-    DEFAULT_MODEL="$DIR/models/qwen2.5-coder-3b-instruct-q4_k_m.gguf"
-    DEFAULT_ALIAS="qwen2.5-coder-3b-instruct"
+    echo "Unknown MODEL_TIER='$MODEL_TIER'. Use: 1.5b | 3b | 7b | qwen3-1.7b | qwen3-4b" >&2
+    exit 1
     ;;
 esac
 
 MODEL="${MODEL:-$DEFAULT_MODEL}"
 ALIAS="${MODEL_ALIAS:-$DEFAULT_ALIAS}"
 
-# Auto-build binary if running from a fresh GitHub clone
 if [[ ! -x "$DIR/target/release/vgpu" ]]; then
   echo "Release binary not found — building RustVGPU..."
   (cd "$DIR" && cargo build --release)
 fi
 
-# Auto-download llama-server runtime if missing
 if [[ ! -x "$LLAMA_DIR/llama-server" ]]; then
   echo "llama-server not found — downloading (${LLAMA_TAG})..."
   mkdir -p "$DIR/runtime"
@@ -50,7 +56,6 @@ if [[ ! -x "$LLAMA_DIR/llama-server" ]]; then
   rm -f "$TMP_TAR"
 fi
 
-# Auto-download GGUF model if missing
 if [[ ! -f "$MODEL" ]]; then
   echo "Model not found at $MODEL — downloading tier '$MODEL_TIER'..."
   MODEL_TIER="$MODEL_TIER" "$DIR/scripts/download_model.sh" >/dev/null

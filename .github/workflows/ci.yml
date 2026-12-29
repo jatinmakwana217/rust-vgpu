@@ -53,7 +53,10 @@ jobs:
           python-version: "3.12"
 
       - name: Validate shell scripts syntax
-        run: bash -n start_ai.sh scripts/download_model.sh scripts/setup.sh
+        run: bash -n start_ai.sh scripts/download_model.sh scripts/setup.sh scripts/cloudflare_tunnel.sh
+
+      - name: Validate Cloudflare Worker syntax
+        run: node --check cloudflare/src/worker.js
 
       - name: Syntax-check Gradio app
         run: python3 -m py_compile gradio_app/app.py

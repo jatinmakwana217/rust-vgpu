@@ -1,0 +1,14 @@
+name = "rust-vgpu-ai-studio"
+main = "src/worker.js"
+compatibility_date = "2026-01-01"
+
+[ai]
+binding = "AI"
+
+[vars]
+APP_NAME = "RustVGPU Cloud AI Studio"
+DEFAULT_CHAT_MODEL = "@cf/qwen/qwen2.5-coder-32b-instruct"
+DEFAULT_IMAGE_MODEL = "@cf/black-forest-labs/flux-1-schnell"
+DEFAULT_EMBED_MODEL = "@cf/baai/bge-base-en-v1.5"
+# Optional: set via `wrangler secret put ORIGIN_VGPU_URL` to also bridge your local/VM RustVGPU server
+# Optional: set via `wrangler secret put API_KEY` to protect POST endpoints
