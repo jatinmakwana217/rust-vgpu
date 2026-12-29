@@ -4,10 +4,12 @@ An **open-source, zero-dependency virtual (software) GPU written from scratch in
 
 Designed to model real GPU architecture while extracting high performance from ordinary CPUs via **runtime AVX2+FMA SIMD dispatch**, **multi-core workgroup scheduling**, **sparse 4 GiB / 8 GiB / 16 GiB demand-paged VRAM**, and **FP16 / INT8 / Q4_0 reduced-precision compute**.
 
-## Live Gradio Tester
+## Live Gradio Tester & AI Coding Agent
 
-- **Live Demo (temporary Gradio share link):** https://bb64e651b4fa02b745.gradio.live
-  - Tabs: **GPU Status**, **Live Benchmarks** (`SGEMM`, `Q8`, `Q4_0`, `F16C`, `VecFMA`), **Coding AI Chat** (`Qwen2.5-Coder-1.5B-Instruct Q4_0`), and **Image Gen (RGBA Causal-MMDiT)**.
+- **Live Demo (temporary Gradio share link):** https://232115ffc7ef4826be.gradio.live
+  - Tabs:
+    - **AI Coding Agent** — Generates **full single-file code** (`Web App HTML/CSS/JS`, `Python`, `Rust`, `JS Widget`) using live `Qwen2.5-Coder-1.5B-Instruct (Q4_0)`, shows editable syntax-highlighted code with one-click file download, renders HTML/CSS/JS inside a **live sandboxed `<iframe>` preview**, runs/compiles **Python & Rust** live, and supports **multi-turn refinement & error fixing**.
+    - **GPU Status**, **Live Benchmarks** (`SGEMM`, `Q8`, `Q4_0`, `F16C`, `VecFMA`), **Quick Chat**, and **Image Gen (RGBA Causal-MMDiT)**.
   - *Note:* `*.gradio.live` share links are temporary (up to 1 week, best effort, while the host VM runs).
 - **Permanent 24/7 Hosting (Free):** Deploy [`gradio_app/Dockerfile`](gradio_app/Dockerfile) to a free **Hugging Face Docker Space** (see [`gradio_app/SPACE_README.md`](gradio_app/SPACE_README.md)) so anyone can test it permanently at `https://<user>-<space>.hf.space`.
 - **Run Gradio locally:**

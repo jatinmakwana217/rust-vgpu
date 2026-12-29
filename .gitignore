@@ -30,5 +30,7 @@ Thumbs.db
 # Python virtual environment / cache
 .venv/
 gradio_app/.venv/
+.gradio/
+gradio_app/generated/
 __pycache__/
 *.pyc

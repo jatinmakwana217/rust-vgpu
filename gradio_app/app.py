@@ -1,21 +1,80 @@
-"""Gradio web tester for RustVGPU (virtual GPU, benchmarks, Coding AI, and RGBA ImageGen).
+"""Gradio AI Coding Agent & Interactive Tester for RustVGPU.
 
-Connects to a running RustVGPU HTTP server (default: http://127.0.0.1:8080).
-Supports both temporary public sharing (`GRADIO_SHARE=1` -> *.gradio.live, up to 72h)
-and permanent deployment on Hugging Face Spaces.
+Features:
+- **AI Coding Agent** (default tab): generates FULL single-file Web Apps (HTML/CSS/JS),
+  Python scripts, or Rust programs using the live local Qwen2.5-Coder-1.5B-Instruct (Q4_0)
+  model (or built-in RustVGPU Q4/Q8 models), shows editable syntax-highlighted code with
+  one-click file download, supports multi-turn refinement & error fixing, and provides a
+  **full live preview** (sandboxed iframe for HTML/CSS/JS, optional run/compile output for
+  Python & Rust).
+- **GPU Status**: live specs, 4/8/16 GiB VRAM profile, SIMD flags, FLOPs.
+- **Live Benchmarks**: SGEMM, Q8, Q4_0, F16C, and VecFMA.
+- **Quick Chat**: free-form OpenAI-compatible coding chat.
+- **Image Gen (RGBA DiT)**: Qwen-Image-2.1-inspired Causal-MMDiT RGBA PNG generator.
 """
 
 import base64
+import html
 import io
 import json
 import os
+import re
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+
+import gradio as gr
 import requests
 from PIL import Image
-import gradio as gr
 
 VGPU_URL = os.environ.get("VGPU_API_URL", "http://127.0.0.1:8080").rstrip("/")
 GRADIO_PORT = int(os.environ.get("GRADIO_SERVER_PORT", "7860"))
 GRADIO_SHARE = os.environ.get("GRADIO_SHARE", "0").lower() in ("1", "true", "yes")
+ALLOW_LOCAL_EXEC = os.environ.get("ALLOW_LOCAL_EXEC", "1").lower() in ("1", "true", "yes")
+
+GEN_DIR = Path(__file__).parent / "generated"
+GEN_DIR.mkdir(exist_ok=True)
+
+MODES = {
+    "Web App (HTML/CSS/JS)": {
+        "lang": "html",
+        "ext": ".html",
+        "system": (
+            "You are an expert frontend engineer. Output ONE complete, self-contained HTML5 file "
+            "with embedded <style> and <script> tags. No external CDN dependencies unless necessary. "
+            "Make it visually polished, responsive, dark-themed, and immediately interactive. "
+            "Put the entire file inside a single ```html ... ``` code block with no truncation."
+        ),
+    },
+    "Python": {
+        "lang": "python",
+        "ext": ".py",
+        "system": (
+            "You are an expert Python engineer. Output ONE complete, runnable Python 3 script "
+            "using only the standard library when possible, including example output or a main block. "
+            "Put the entire script inside a single ```python ... ``` code block."
+        ),
+    },
+    "Rust": {
+        "lang": "rust",
+        "ext": ".rs",
+        "system": (
+            "You are an expert Rust engineer. Output ONE complete, self-contained Rust file "
+            "with fn main() using only std (no external crates) so it compiles directly with rustc. "
+            "Put the entire file inside a single ```rust ... ``` code block."
+        ),
+    },
+    "JavaScript (HTML Widget)": {
+        "lang": "html",
+        "ext": ".html",
+        "system": (
+            "You are an expert JavaScript engineer. Output ONE complete self-contained HTML file "
+            "with inline CSS and JavaScript that renders an interactive widget or visual demo. "
+            "Put the entire file inside a single ```html ... ``` code block."
+        ),
+    },
+}
 
 
 def fetch_models():
@@ -23,13 +82,261 @@ def fetch_models():
         r = requests.get(f"{VGPU_URL}/v1/models", timeout=5)
         r.raise_for_status()
         data = r.json().get("data", [])
-        # Prefer real upstream coding model first if attached.
         ids = [m["id"] for m in data if "image" not in m.get("id", "")]
         upstream = [m["id"] for m in data if m.get("backend") == "upstream-chat-bridge"]
         ordered = upstream + [i for i in ids if i not in upstream]
         return ordered or ["rustvgpu-coder-mini-q4", "rustvgpu-coder-mini-q8"]
     except Exception:
         return ["qwen2.5-coder-1.5b-instruct", "rustvgpu-coder-mini-q4", "rustvgpu-coder-mini-q8"]
+
+
+def extract_code(text: str, mode: str) -> str:
+    """Extracts the largest/most complete fenced code block, falling back cleanly."""
+    blocks = re.findall(r"```(?:[a-zA-Z0-9_+-]*)\s*\n(.*?)```", text, flags=re.DOTALL)
+    if blocks:
+        # Prefer the longest code block (usually the full application).
+        best = max(blocks, key=len).strip()
+        if best:
+            return best
+    # Handle truncated unclosed fence (e.g. hit max_tokens right before ```).
+    unclosed = re.search(r"```(?:[a-zA-Z0-9_+-]*)\s*\n(.*)$", text, flags=re.DOTALL)
+    if unclosed:
+        return unclosed.group(1).strip()
+    if mode in ("Web App (HTML/CSS/JS)", "JavaScript (HTML Widget)") and "<html" in text.lower():
+        start = text.lower().find("<!doctype")
+        if start == -1:
+            start = text.lower().find("<html")
+        return text[start:].strip()
+    return text.strip()
+
+
+def wrap_html_preview(code: str, mode: str) -> str:
+    """Renders HTML/CSS/JS inside a sandboxed full-height iframe (no allow-same-origin)."""
+    if not code.strip():
+        return (
+            "<div style='padding:36px;text-align:center;color:#8fa3bf;"
+            "background:#0d131f;border:1px solid #233044;border-radius:10px;'>"
+            "Generated live preview will appear here.</div>"
+        )
+    if mode not in ("Web App (HTML/CSS/JS)", "JavaScript (HTML Widget)"):
+        return (
+            "<div style='padding:24px;color:#cfe0f7;background:#0d131f;"
+            "border:1px solid #233044;border-radius:10px;font-family:monospace;'>"
+            f"Mode: <b>{html.escape(mode)}</b> — click <b>Run / Check Code</b> below to preview execution output."
+            "</div>"
+        )
+    doc = code
+    if "<html" not in doc.lower():
+        doc = (
+            "<!doctype html><html><head><meta charset='utf-8'>"
+            "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+            "<style>body{margin:0;font-family:system-ui,sans-serif;background:#0f172a;color:#e2e8f0;}</style>"
+            f"</head><body>{doc}</body></html>"
+        )
+    escaped = html.escape(doc, quote=True)
+    return (
+        "<div style='border:1px solid #2b3a55;border-radius:12px;overflow:hidden;background:#0b0f17;'>"
+        "<div style='padding:6px 12px;background:#131a26;border-bottom:1px solid #233044;"
+        "font-size:12px;color:#8fa3bf;font-family:monospace;display:flex;justify-content:space-between;'>"
+        "<span>LIVE SANDBOXED PREVIEW</span><span>iframe • allow-scripts</span></div>"
+        f"<iframe sandbox='allow-scripts allow-forms allow-modals' "
+        f"style='width:100%;height:560px;border:0;background:#ffffff;display:block;' "
+        f"srcdoc=\"{escaped}\"></iframe></div>"
+    )
+
+
+def save_code_file(code: str, mode: str) -> str | None:
+    if not code.strip():
+        return None
+    ext = MODES.get(mode, MODES["Web App (HTML/CSS/JS)"])["ext"]
+    # Keep recent files tidy.
+    old = sorted(GEN_DIR.glob("generated_*"))
+    for p in old[:-10]:
+        try:
+            p.unlink()
+        except OSError:
+            pass
+    path = GEN_DIR / f"generated_{int(time.time())}{ext}"
+    path.write_text(code, encoding="utf-8")
+    return str(path)
+
+
+def call_llm(messages, model: str, max_tokens: int, temperature: float):
+    payload = {
+        "model": model,
+        "messages": messages,
+        "max_tokens": int(max_tokens),
+        "temperature": float(temperature),
+    }
+    r = requests.post(f"{VGPU_URL}/v1/chat/completions", json=payload, timeout=300)
+    r.raise_for_status()
+    j = r.json()
+    content = j["choices"][0]["message"]["content"] if "choices" in j else json.dumps(j, indent=2)
+    meta = j.get("timings") or j.get("vgpu_telemetry") or j.get("usage", {})
+    return content, meta
+
+
+def agent_generate(prompt: str, mode: str, model: str, max_tokens: int, temperature: float):
+    if not prompt.strip():
+        return (
+            gr.update(),
+            "",
+            wrap_html_preview("", mode),
+            "Please enter what you want the AI agent to build.",
+            None,
+            {},
+        )
+    spec = MODES.get(mode, MODES["Web App (HTML/CSS/JS)"])
+    messages = [
+        {"role": "system", "content": spec["system"]},
+        {"role": "user", "content": prompt.strip()},
+    ]
+    try:
+        raw, meta = call_llm(messages, model, max_tokens, temperature)
+        code = extract_code(raw, mode)
+        preview = wrap_html_preview(code, mode)
+        file_path = save_code_file(code, mode)
+        status = f"Generated {len(code):,} chars ({len(code.splitlines())} lines) using `{model}`."
+        if isinstance(meta, dict) and "predicted_per_second" in meta:
+            status += f" Speed: **{meta['predicted_per_second']:.1f} tok/s** ({meta.get('predicted_n', 0)} tokens)."
+        return (
+            gr.update(value=code, language=spec["lang"]),
+            raw,
+            preview,
+            status,
+            file_path,
+            meta,
+        )
+    except Exception as e:
+        return (
+            gr.update(),
+            f"Error calling `{VGPU_URL}/v1/chat/completions`: {e}",
+            wrap_html_preview("", mode),
+            f"**Generation failed:** `{e}`",
+            None,
+            {"error": str(e)},
+        )
+
+
+def agent_refine(
+    instruction: str,
+    current_code: str,
+    last_output: str,
+    mode: str,
+    model: str,
+    max_tokens: int,
+    temperature: float,
+):
+    if not instruction.strip():
+        return (
+            gr.update(),
+            "",
+            wrap_html_preview(current_code, mode),
+            "Please enter a refinement or fix instruction.",
+            None,
+            {},
+        )
+    spec = MODES.get(mode, MODES["Web App (HTML/CSS/JS)"])
+    err_ctx = ""
+    if last_output and ("error" in last_output.lower() or "traceback" in last_output.lower()):
+        err_ctx = f"\n\nLast compiler/runtime output to fix:\n```\n{last_output[:1500]}\n```"
+    user_msg = (
+        f"Here is the current complete code:\n```{spec['lang']}\n{current_code}\n```"
+        f"{err_ctx}\n\n"
+        f"Apply this change and return the FULL updated file (do not omit unchanged parts):\n{instruction.strip()}"
+    )
+    messages = [
+        {"role": "system", "content": spec["system"]},
+        {"role": "user", "content": user_msg},
+    ]
+    try:
+        raw, meta = call_llm(messages, model, max_tokens, temperature)
+        code = extract_code(raw, mode)
+        preview = wrap_html_preview(code, mode)
+        file_path = save_code_file(code, mode)
+        status = f"Refined code: {len(code):,} chars ({len(code.splitlines())} lines) using `{model}`."
+        if isinstance(meta, dict) and "predicted_per_second" in meta:
+            status += f" Speed: **{meta['predicted_per_second']:.1f} tok/s**."
+        return (
+            gr.update(value=code, language=spec["lang"]),
+            raw,
+            preview,
+            status,
+            file_path,
+            meta,
+        )
+    except Exception as e:
+        return (
+            gr.update(),
+            f"Error: {e}",
+            wrap_html_preview(current_code, mode),
+            f"**Refinement failed:** `{e}`",
+            None,
+            {"error": str(e)},
+        )
+
+
+def refresh_preview(code: str, mode: str):
+    file_path = save_code_file(code, mode)
+    return wrap_html_preview(code, mode), file_path
+
+
+def run_code_preview(code: str, mode: str) -> str:
+    """Runs Python or compiles+runs Rust in a temporary directory with strict timeouts."""
+    if not code.strip():
+        return "No code to run yet."
+    if mode in ("Web App (HTML/CSS/JS)", "JavaScript (HTML Widget)"):
+        return "Web App / HTML mode renders directly in the live sandboxed preview iframe above."
+    if not ALLOW_LOCAL_EXEC:
+        return "Local code execution is disabled (ALLOW_LOCAL_EXEC=0)."
+
+    with tempfile.TemporaryDirectory(prefix="vgpu_agent_") as tmp:
+        tmp_path = Path(tmp)
+        try:
+            if mode == "Python":
+                script = tmp_path / "main.py"
+                script.write_text(code, encoding="utf-8")
+                res = subprocess.run(
+                    ["python3", "-I", str(script)],
+                    cwd=tmp,
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                )
+                out = (res.stdout + ("\n--- STDERR ---\n" + res.stderr if res.stderr else "")).strip()
+                return f"[Python exit {res.returncode}]\n{out or '(no output)'}"[:8000]
+            if mode == "Rust":
+                src = tmp_path / "main.rs"
+                bin_path = tmp_path / "main_bin"
+                src.write_text(code, encoding="utf-8")
+                comp = subprocess.run(
+                    ["rustc", "--edition=2021", str(src), "-o", str(bin_path)],
+                    cwd=tmp,
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                )
+                if comp.returncode != 0:
+                    return f"[rustc compile error]\n{comp.stderr.strip()}"[:8000]
+                run = subprocess.run(
+                    [str(bin_path)],
+                    cwd=tmp,
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                )
+                out = (run.stdout + ("\n--- STDERR ---\n" + run.stderr if run.stderr else "")).strip()
+                return f"[Rust exit {run.returncode}]\n{out or '(no output)'}"[:8000]
+            return f"Execution not supported for mode: {mode}"
+        except subprocess.TimeoutExpired:
+            return "Execution timed out (safety limit reached)."
+        except Exception as e:
+            return f"Execution error: {e}"
+
+
+def on_mode_change(mode: str, code: str):
+    lang = MODES.get(mode, MODES["Web App (HTML/CSS/JS)"])["lang"]
+    return gr.update(language=lang), wrap_html_preview(code, mode)
 
 
 def get_status():
@@ -84,17 +391,9 @@ def chat_coding_ai(prompt, model, max_tokens, temperature):
     if not prompt.strip():
         return "Please enter a prompt.", {}
     try:
-        payload = {
-            "model": model,
-            "messages": [{"role": "user", "content": prompt}],
-            "max_tokens": int(max_tokens),
-            "temperature": float(temperature),
-        }
-        r = requests.post(f"{VGPU_URL}/v1/chat/completions", json=payload, timeout=180)
-        r.raise_for_status()
-        j = r.json()
-        text = j["choices"][0]["message"]["content"] if "choices" in j else json.dumps(j, indent=2)
-        meta = j.get("timings") or j.get("vgpu_telemetry") or j.get("usage", {})
+        text, meta = call_llm(
+            [{"role": "user", "content": prompt}], model, max_tokens, temperature
+        )
         return text, meta
     except Exception as e:
         return f"Error calling `{VGPU_URL}/v1/chat/completions`: {e}", {"error": str(e)}
@@ -115,8 +414,7 @@ def generate_image(prompt, size, steps, transparent, seed):
         r.raise_for_status()
         j = r.json()
         b64 = j["data"][0]["b64_json"]
-        img_bytes = base64.b64decode(b64)
-        img = Image.open(io.BytesIO(img_bytes)).convert("RGBA")
+        img = Image.open(io.BytesIO(base64.b64decode(b64))).convert("RGBA")
         return img, j.get("vgpu_telemetry", {})
     except Exception as e:
         return None, {"error": str(e)}
@@ -124,15 +422,142 @@ def generate_image(prompt, size, steps, transparent, seed):
 
 def build_ui():
     models = fetch_models()
-    with gr.Blocks(title="RustVGPU Interactive Tester") as demo:
+    with gr.Blocks(title="RustVGPU AI Coding Agent & Tester") as demo:
         gr.Markdown(
-            "# RustVGPU — Interactive Virtual GPU Tester\n"
-            "Test **zero-dependency Rust virtual GPU** specs (`4/8/16 GiB` sparse+slab VRAM), "
-            "live **AVX2+FMA / Q8 / Q4_0 / F16C** benchmarks, **Coding AI**, and "
-            "**Qwen-Image-2.1-style Causal-MMDiT RGBA** generation.\n\n"
-            "Source: [github.com/jatinmakwana217/rust-vgpu](https://github.com/jatinmakwana217/rust-vgpu)"
+            "# RustVGPU — AI Coding Agent & Virtual GPU Studio\n"
+            "Generate **full working apps & code** (`HTML/CSS/JS`, `Python`, `Rust`), **inspect & edit full code**, "
+            "**preview live**, refine iteratively, and benchmark **RustVGPU** (`4/8/16 GiB` sparse+slab VRAM, AVX2+FMA/Q8/Q4_0). "
+            "Repo: [github.com/jatinmakwana217/rust-vgpu](https://github.com/jatinmakwana217/rust-vgpu)"
         )
 
+        # ------------------------------------------------------------------
+        # Tab 1: Full AI Coding Agent + Live Code Viewer + Live Preview
+        # ------------------------------------------------------------------
+        with gr.Tab("AI Coding Agent"):
+            with gr.Row():
+                agent_mode = gr.Dropdown(
+                    choices=list(MODES.keys()),
+                    value="Web App (HTML/CSS/JS)",
+                    label="Output Mode",
+                )
+                agent_model = gr.Dropdown(choices=models, value=models[0], label="Coding Model")
+                agent_max_tok = gr.Slider(256, 2048, value=1536, step=128, label="Max Tokens")
+                agent_temp = gr.Slider(0.0, 1.0, value=0.2, step=0.05, label="Temperature")
+
+            agent_prompt = gr.Textbox(
+                value="Build a sleek dark-mode calculator web app with keyboard support, history log, and smooth hover animations.",
+                lines=3,
+                label="What should the AI Agent build?",
+                placeholder="Describe your app, game, dashboard, Python script, or Rust program...",
+            )
+
+            with gr.Row():
+                ex_calc = gr.Button("Starter: Calculator", size="sm")
+                ex_todo = gr.Button("Starter: Todo App", size="sm")
+                ex_snake = gr.Button("Starter: Snake Game", size="sm")
+                ex_py = gr.Button("Starter: Python Primes", size="sm")
+                ex_rs = gr.Button("Starter: Rust Fibonacci", size="sm")
+                gen_btn = gr.Button("Generate Full Code", variant="primary", scale=2)
+
+            agent_status = gr.Markdown("Ready — enter a prompt or pick a starter, then click **Generate Full Code**.")
+
+            with gr.Row(equal_height=False):
+                with gr.Column(scale=1):
+                    code_editor = gr.Code(
+                        value="",
+                        language="html",
+                        label="Full Generated Code (editable — click Refresh Preview after edits)",
+                        lines=28,
+                    )
+                    with gr.Row():
+                        refresh_btn = gr.Button("Refresh Live Preview")
+                        run_btn = gr.Button("Run / Check Code (Py/Rust)")
+                        download_file = gr.File(label="Download Full Code")
+                with gr.Column(scale=1):
+                    preview_html = gr.HTML(
+                        value=wrap_html_preview("", "Web App (HTML/CSS/JS)"),
+                        label="Live Full Preview",
+                    )
+                    exec_out = gr.Textbox(
+                        lines=7,
+                        label="Execution / Compiler Output (Python & Rust)",
+                        placeholder="Click 'Run / Check Code (Py/Rust)' to test Python or Rust code.",
+                    )
+
+            with gr.Row():
+                refine_input = gr.Textbox(
+                    placeholder="e.g., Add a light/dark mode toggle, fix the error, make buttons bigger...",
+                    label="Refine / Fix / Upgrade Existing Code",
+                    scale=4,
+                )
+                refine_btn = gr.Button("Apply Refinement", variant="secondary", scale=1)
+
+            with gr.Accordion("Full Raw Model Output & Telemetry", open=False):
+                raw_out = gr.Textbox(lines=10, label="Raw Response")
+                agent_meta = gr.JSON(label="Timings / Telemetry")
+
+            # Starter buttons
+            ex_calc.click(
+                lambda: (
+                    "Web App (HTML/CSS/JS)",
+                    "Build a sleek dark-mode calculator web app with keyboard support, history log, and smooth hover animations.",
+                ),
+                outputs=[agent_mode, agent_prompt],
+            )
+            ex_todo.click(
+                lambda: (
+                    "Web App (HTML/CSS/JS)",
+                    "Build a modern dark-mode Todo List web app with add/complete/delete, filter tabs (All/Active/Done), localStorage saving, and task counter.",
+                ),
+                outputs=[agent_mode, agent_prompt],
+            )
+            ex_snake.click(
+                lambda: (
+                    "Web App (HTML/CSS/JS)",
+                    "Build a playable neon dark-mode Snake game using HTML5 Canvas with score, high score, arrow keys + on-screen controls, and restart button.",
+                ),
+                outputs=[agent_mode, agent_prompt],
+            )
+            ex_py.click(
+                lambda: (
+                    "Python",
+                    "Write a Python script using the Sieve of Eratosthenes to find all primes up to 1000, print the count, largest 10 primes, and twin prime pairs.",
+                ),
+                outputs=[agent_mode, agent_prompt],
+            )
+            ex_rs.click(
+                lambda: (
+                    "Rust",
+                    "Write a standalone Rust program with fn main() that computes the first 25 Fibonacci numbers iteratively and verifies fib(10) == 55 and fib(20) == 6765.",
+                ),
+                outputs=[agent_mode, agent_prompt],
+            )
+
+            agent_mode.change(on_mode_change, inputs=[agent_mode, code_editor], outputs=[code_editor, preview_html])
+            gen_btn.click(
+                agent_generate,
+                inputs=[agent_prompt, agent_mode, agent_model, agent_max_tok, agent_temp],
+                outputs=[code_editor, raw_out, preview_html, agent_status, download_file, agent_meta],
+            )
+            refine_btn.click(
+                agent_refine,
+                inputs=[refine_input, code_editor, exec_out, agent_mode, agent_model, agent_max_tok, agent_temp],
+                outputs=[code_editor, raw_out, preview_html, agent_status, download_file, agent_meta],
+            )
+            refresh_btn.click(
+                refresh_preview,
+                inputs=[code_editor, agent_mode],
+                outputs=[preview_html, download_file],
+            )
+            run_btn.click(
+                run_code_preview,
+                inputs=[code_editor, agent_mode],
+                outputs=[exec_out],
+            )
+
+        # ------------------------------------------------------------------
+        # Tab 2: GPU Status
+        # ------------------------------------------------------------------
         with gr.Tab("GPU Status"):
             status_btn = gr.Button("Refresh GPU Status", variant="primary")
             status_md = gr.Markdown()
@@ -140,23 +565,29 @@ def build_ui():
             status_btn.click(get_status, outputs=[status_md, status_json])
             demo.load(get_status, outputs=[status_md, status_json])
 
+        # ------------------------------------------------------------------
+        # Tab 3: Live Benchmarks
+        # ------------------------------------------------------------------
         with gr.Tab("Live Benchmarks"):
             bench_btn = gr.Button("Run Live Benchmarks on RustVGPU", variant="primary")
             bench_md = gr.Markdown("Click **Run Live Benchmarks** to execute `SGEMM`, `Q8`, `Q4_0`, `F16C`, and `VecFMA`.")
             bench_json = gr.JSON(label="Raw Benchmark JSON")
             bench_btn.click(run_benchmark, outputs=[bench_md, bench_json])
 
-        with gr.Tab("Coding AI Chat"):
+        # ------------------------------------------------------------------
+        # Tab 4: Quick Chat
+        # ------------------------------------------------------------------
+        with gr.Tab("Quick Chat"):
             with gr.Row():
                 model_dd = gr.Dropdown(choices=models, value=models[0], label="Model")
-                max_tok = gr.Slider(16, 512, value=160, step=16, label="Max Tokens")
+                max_tok = gr.Slider(16, 1024, value=256, step=16, label="Max Tokens")
                 temp = gr.Slider(0.0, 1.5, value=0.2, step=0.1, label="Temperature")
             chat_prompt = gr.Textbox(
-                value="Write a clean iterative Fibonacci function in Rust with a unit test.",
+                value="Explain how grouped-query attention (GQA) saves KV-cache memory in 5 bullet points.",
                 lines=3,
-                label="Coding Prompt",
+                label="Prompt",
             )
-            chat_btn = gr.Button("Generate Code", variant="primary")
+            chat_btn = gr.Button("Send", variant="primary")
             chat_out = gr.Textbox(lines=14, label="Model Response")
             chat_meta = gr.JSON(label="Inference Telemetry / Timings")
             chat_btn.click(
@@ -165,6 +596,9 @@ def build_ui():
                 outputs=[chat_out, chat_meta],
             )
 
+        # ------------------------------------------------------------------
+        # Tab 5: Image Gen (RGBA DiT)
+        # ------------------------------------------------------------------
         with gr.Tab("Image Gen (RGBA DiT)"):
             img_prompt = gr.Textbox(
                 value="neon cyberpunk glowing crystal orb floating in mist",
