@@ -1,6 +1,6 @@
 [package]
 name = "vgpu"
-version = "0.8.0"
+version = "0.9.0"
 edition = "2024"
 license = "MIT"
 description = "Open-source, zero-dependency virtual (software) GPU in Rust with 4 GiB / 8 GiB sparse paged VRAM, AVX2+FMA compute kernels, FP16/INT8 precision, SIMT shader VM, and 3D rasterizer."

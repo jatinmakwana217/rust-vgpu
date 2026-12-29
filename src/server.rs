@@ -91,7 +91,7 @@ pub fn serve(
     let listener = TcpListener::bind(bind_addr)
         .map_err(|e| format!("failed to bind {bind_addr}: {e}"))?;
 
-    println!("=== RustVGPU-8 AI Service Listening ===");
+    println!("=== RustVGPU-9 AI Service Listening ===");
     println!("Address : http://{bind_addr}");
     println!("Health  : http://{bind_addr}/health");
     println!("Status  : http://{bind_addr}/v1/gpu/status");
@@ -153,7 +153,7 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<ServerState>>) -> s
     match (method.as_str(), clean_path) {
         ("GET", "/") => send_response(&mut stream, 200, "text/html; charset=utf-8", DASHBOARD_HTML),
         ("GET", "/health") => {
-            send_response(&mut stream, 200, "application/json", r#"{"status":"ok","service":"rustvgpu","version":"0.8.0"}"#)
+            send_response(&mut stream, 200, "application/json", r#"{"status":"ok","service":"rustvgpu","version":"0.9.0"}"#)
         }
         ("GET", "/v1/models") => {
             let guard = state.lock().unwrap();
@@ -304,12 +304,17 @@ fn build_status_json(st: &ServerState) -> String {
         concat!(
             "{{",
             "\"device\":\"{}\",",
-            "\"version\":\"0.8.0\",",
+            "\"version\":\"0.9.0\",",
             "\"vram_profile\":\"{}\",",
             "\"vram_profiles_available\":[\"4 GiB\",\"8 GiB\",\"16 GiB\"],",
             "\"vram_capacity_bytes\":{},",
             "\"vram_virtual_used_bytes\":{},",
             "\"vram_physical_resident_bytes\":{},",
+            "\"vram_peak_used_bytes\":{},",
+            "\"vram_peak_resident_bytes\":{},",
+            "\"vram_total_allocs\":{},",
+            "\"vram_total_frees\":{},",
+            "\"vram_fragmentation_ratio\":{:.4},",
             "\"vram_paged_bytes\":{},",
             "\"vram_slab_bytes\":{},",
             "\"sm_count\":{},",
@@ -334,6 +339,11 @@ fn build_status_json(st: &ServerState) -> String {
         info.vram_bytes,
         st.gpu.vram.used_bytes(),
         st.gpu.vram.resident_bytes(),
+        st.gpu.vram.peak_used_bytes(),
+        st.gpu.vram.peak_resident_bytes(),
+        st.gpu.vram.total_allocs(),
+        st.gpu.vram.total_frees(),
+        st.gpu.vram.fragmentation_ratio(),
         st.gpu.vram.paged_resident_bytes(),
         st.gpu.vram.slab_resident_bytes(),
         info.sm_count,
@@ -447,6 +457,34 @@ fn run_live_benchmark(gpu: &mut VirtualGpu) -> Result<String, String> {
     let _ = gpu.vram.free(vc);
     let _ = gpu.vram.free(vo);
 
+    // 6. Fused MatMul + Bias + GELU (512x512x512)
+    let fa = vec![0.05f32; qn * qn];
+    let fb = vec![0.04f32; qn * qn];
+    let fbias = vec![0.1f32; qn];
+    let mut fc = vec![0.0f32; qn * qn];
+    let t_fused = std::time::Instant::now();
+    compute::matmul_bias_gelu(&fa, &fb, &fbias, &mut fc, qn, qn, qn, gpu.info().sm_count);
+    let fused_dt = t_fused.elapsed().as_secs_f64();
+    let fused_gflops =
+        (2.0 * (qn as f64).powi(3) + 9.0 * (qn * qn) as f64) / fused_dt / 1e9;
+
+    // 7. Parallel Conv2D 3x3 (512x512)
+    let c_in = vec![0.5f32; qn * qn];
+    let mut c_out = vec![0.0f32; qn * qn];
+    let blur = [1.0 / 9.0; 9];
+    let t_conv = std::time::Instant::now();
+    compute::conv2d_3x3(&c_in, &mut c_out, qn, qn, &blur, gpu.info().sm_count);
+    let conv_dt = t_conv.elapsed().as_secs_f64();
+
+    // 8. AVX2+FMA Batch Cosine Similarity (1024x384)
+    let (rcount, rdim) = (1024usize, 384usize);
+    let rq = vec![0.2f32; rdim];
+    let rdb = vec![0.15f32; rcount * rdim];
+    let mut rscores = vec![0.0f32; rcount];
+    let t_cos = std::time::Instant::now();
+    compute::batch_cosine_similarity(&rq, &rdb, &mut rscores, rcount, rdim, gpu.info().sm_count);
+    let cos_dt = t_cos.elapsed().as_secs_f64();
+
     Ok(format!(
         concat!(
             "{{",
@@ -460,7 +498,11 @@ fn run_live_benchmark(gpu: &mut VirtualGpu) -> Result<String, String> {
             "\"f16c_convert_4m_gbps\":{:.2},",
             "\"f16c_convert_4m_ms\":{:.2},",
             "\"vec_fma_4m_gbps\":{:.2},",
-            "\"vec_fma_4m_ms\":{:.2}",
+            "\"vec_fma_4m_ms\":{:.2},",
+            "\"fused_matmul_bias_gelu_512_gflops\":{:.2},",
+            "\"fused_matmul_bias_gelu_512_ms\":{:.2},",
+            "\"conv2d_3x3_512_ms\":{:.2},",
+            "\"batch_cosine_sim_1024x384_ms\":{:.2}",
             "}}"
         ),
         sgemm_gflops,
@@ -473,7 +515,11 @@ fn run_live_benchmark(gpu: &mut VirtualGpu) -> Result<String, String> {
         f16_gbps,
         f16_dt * 1000.0,
         vecfma_gbps,
-        best_fma * 1000.0
+        best_fma * 1000.0,
+        fused_gflops,
+        fused_dt * 1000.0,
+        conv_dt * 1000.0,
+        cos_dt * 1000.0
     ))
 }
 

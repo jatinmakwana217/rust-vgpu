@@ -76,9 +76,9 @@ Every push to `main` runs [`.github/workflows/ci.yml`](.github/workflows/ci.yml)
 
 | Subsystem | Module | Highlights |
 | --- | --- | --- |
-| **Hybrid VRAM** | `src/memory.rs` | `Standard4GiB` / `Power8GiB` / `Ultra16GiB` / `Compact64MiB` / `Custom` profiles, 2 MiB sparse demand-paged buffers **plus** 64-byte aligned zero-copy slabs |
+| **Hybrid VRAM** | `src/memory.rs` | `Standard4GiB` / `Power8GiB` / `Ultra16GiB` / `Compact64MiB` / `Custom` profiles, 2 MiB sparse demand-paged buffers **plus** 64-byte aligned zero-copy slabs, **peak VRAM, alloc/free counters, and fragmentation ratio telemetry** |
 | **Reduced Precision** | `src/precision.rs` | Hardware **`F16C`** `f16` (2×), symmetric `i8` / Q8 (4×), and `ggml`-compatible **`Q4_0` 4-bit block quantization (7.11× smaller)** |
-| **SIMD Compute Engine** | `src/compute.rs` | Runtime `AVX2 + FMA + F16C` detection (scalar fallback), `6×16` / `4×16` packed **SGEMM**, AVX2 **`Q8` `dot4`**, AVX2 **`Q4_0` `dot4`**, hardware **`F16C`** slice convert, 4× unrolled **VecFMA**, **RMSNorm**, **RoPE**, **SwiGLU**, **GELU**, **Softmax**, **LayerNorm** |
+| **SIMD Compute Engine** | `src/compute.rs` | Runtime `AVX2 + FMA + F16C` detection (scalar fallback), `6×16` / `4×16` packed **SGEMM**, AVX2 **`Q8` `dot4`**, AVX2 **`Q4_0` `dot4`**, **multi-SM parallel `F16C`**, AVX2 **`ReLU`**, **`dot_f32` / `batch_cosine_similarity`**, **fused `MatMul+Bias+GELU`**, **parallel `Conv2D 3×3`**, 4× unrolled **VecFMA**, **RMSNorm**, **RoPE**, **SwiGLU**, **GELU**, **Softmax**, **LayerNorm** |
 | **GGUF Loader** | `src/gguf.rs` | Zero-dependency GGUF v2/v3 parser (metadata, architecture, tensor directory, `F32`/`F16`/`Q4_0`/`Q8_0` layouts) |
 | **GQA Q8 / Q4_0 Transformer** | `src/llm.rs` | Decoder-only Transformer with **Grouped-Query Attention (`8/2`, 4× smaller KV-cache)**, RoPE, SwiGLU, and selectable **`Q8` or `Q4_0`** weights |
 | **Image Gen (Causal-MMDiT)** | `src/image_gen.rs` | `Qwen-Image-2.1`-inspired Single-Stream Causal-MMDiT, hybrid attention w/ prefix KV-cache reuse, Euler Flow-Matching (`8`-step Turbo), 16× 64-ch RGBA VAE decoder |
@@ -89,7 +89,7 @@ Every push to `main` runs [`.github/workflows/ci.yml`](.github/workflows/ci.yml)
 
 ## Connecting Real `Qwen-Image-2.1` or Coding Models
 
-Full **`Qwen-Image-2.1`** weights are ~33 GB (`Qwen3-VL-8B` + 7B 32-layer DiT + 64-ch RGBA VAE), so they require a real GPU server rather than a CPU-only VM. By default, `RustVGPU-7` runs compact deterministic demo weights inside its VRAM slabs so the full pipeline works standalone. To connect real hosted or local GPU servers:
+Full **`Qwen-Image-2.1`** weights are ~33 GB (`Qwen3-VL-8B` + 7B 32-layer DiT + 64-ch RGBA VAE), so they require a real GPU server rather than a CPU-only VM. By default, `RustVGPU-9` runs compact deterministic demo weights inside its VRAM slabs so the full pipeline works standalone. To connect real hosted or local GPU servers:
 
 ```bash
 # Real coding LLM bridge (Ollama / llama.cpp / vLLM / OpenAI-compatible)
@@ -105,18 +105,22 @@ cargo run --release -- --serve --port 8080 --profile 16gb
 
 ## Benchmarks (4-core Intel Xeon @ 2.30 GHz)
 
-| Workload | v0.2.0 | v0.3.0 | v0.4.0 | v0.5.0 | v0.6.0 | v0.7.0 (`16 GiB`) |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **SGEMM `1024×1024×1024` FP32** | `24.24 GFLOPS` | `85.62 GFLOPS` | `88.12 GFLOPS` | `90.77 GFLOPS` | `100.38 GFLOPS` | `83.53 GFLOPS` |
-| **MatMulQ8 `512×512×512` INT8** | `5.97 GOPS` | `6.26 GOPS` | `99.72 GOPS` | `74.26 GOPS` | `66.46 GOPS` | `63.62 GOPS` (4× smaller) |
-| **MatMulQ4 `512×512×512` Q4_0** | — | — | — | `21.44 GOPS` | `26.18 GOPS` | `15.74–26.18 GOPS` (**7.11× smaller**) |
-| **VecFMA `4M` floats (`64 MiB`)** | `0.21 GB/s` | `23.81 GB/s` | `20.06 GB/s` | `24.95 GB/s` | `22.00 GB/s` | **`32.79 GB/s`** (`2.05 ms`) |
-| **LLM GQA Q8 (`2.36M` params)** | — | — | `46.1 tok/s` | `33.1 tok/s` | `45.3 tok/s` | **`47.0 tok/s`** (`2.19 MiB` + `1.00 MiB` KV) |
-| **LLM GQA Q4_0 (`2.36M` params)** | — | — | — | — | `53.5 tok/s` | **`58.7 tok/s`** (`1.23 MiB` + `1.00 MiB` KV) |
-| **ImageDiT (`256×256`, 8-step RGBA)** | — | — | — | — | — | **`812.68 ms`** (`KV reused 7×`) |
-| **Real `Qwen2.5-Coder-1.5B` Q4_0** | — | — | — | — | — | `15.9 tok/s` gen / `30.7 tok/s` prompt |
-| **Real `Qwen2.5-Coder-3B` Q4_K_M** | — | — | — | — | — | **`10.1 tok/s` gen / `25.8 tok/s` prompt** *(v0.8.0 default, `8192` ctx)* |
-| **3D Lit Cube (`512×512`)** | `30.06 ms` | `4.63 ms` | `4.73 ms` | `4.54 ms` | `4.97 ms` | **`4.54 ms`** |
+| Workload | v0.2.0 | v0.3.0 | v0.4.0 | v0.5.0 | v0.6.0 | v0.7.0 (`16 GiB`) | v0.9.0 (`16 GiB`) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **SGEMM `1024×1024×1024` FP32** | `24.24 GFLOPS` | `85.62 GFLOPS` | `88.12 GFLOPS` | `90.77 GFLOPS` | `100.38 GFLOPS` | `83.53 GFLOPS` | **`89.30 GFLOPS`** (`24.05 ms`) |
+| **MatMulQ8 `512×512×512` INT8** | `5.97 GOPS` | `6.26 GOPS` | `99.72 GOPS` | `74.26 GOPS` | `66.46 GOPS` | `63.62 GOPS` | **`105.68 GOPS`** (`2.54 ms`, 4× smaller) |
+| **MatMulQ4 `512×512×512` Q4_0** | — | — | — | `21.44 GOPS` | `26.18 GOPS` | `15.74–26.18 GOPS` | **`36.57 GOPS`** (`7.34 ms`, **7.11× smaller**) |
+| **F16C `4M` floats round-trip** | — | — | — | — | — | — | **`4.59 GB/s`** (`10.97 ms`, multi-SM) |
+| **VecFMA `4M` floats (`64 MiB`)** | `0.21 GB/s` | `23.81 GB/s` | `20.06 GB/s` | `24.95 GB/s` | `22.00 GB/s` | `32.79 GB/s` | **`22.99 GB/s`** (`2.92 ms`) |
+| **Fused `MatMul+Bias+GELU` `512³`** | — | — | — | — | — | — | **`30.74 GFLOPS`** (`8.81 ms`) |
+| **Conv2D `3×3` `512×512` (parallel)** | — | — | — | — | — | — | **`3.45 ms`** (`75.88 MPix/s`) |
+| **RAG CosineSim `1024×384` (AVX2)** | — | — | — | — | — | — | **`0.40 ms`** (`2.56M vecs/s`) |
+| **LLM GQA Q8 (`2.36M` params)** | — | — | `46.1 tok/s` | `33.1 tok/s` | `45.3 tok/s` | `47.0 tok/s` | **`54.8 tok/s`** (`2.19 MiB` + `1.00 MiB` KV) |
+| **LLM GQA Q4_0 (`2.36M` params)** | — | — | — | — | `53.5 tok/s` | `58.7 tok/s` | **`76.8 tok/s`** (`1.23 MiB` + `1.00 MiB` KV) |
+| **ImageDiT (`256×256`, 8-step RGBA)** | — | — | — | — | — | `812.68 ms` | **`727.93 ms`** (`KV reused 7×`) |
+| **Real `Qwen2.5-Coder-1.5B` Q4_0** | — | — | — | — | — | `15.9 tok/s` gen / `30.7 tok/s` prompt | — |
+| **Real `Qwen2.5-Coder-3B` Q4_K_M** | — | — | — | — | — | **`10.1 tok/s` gen / `25.8 tok/s` prompt** *(v0.8.0 default, `8192` ctx)* | — |
+| **3D Lit Cube (`512×512`)** | `30.06 ms` | `4.63 ms` | `4.73 ms` | `4.54 ms` | `4.97 ms` | `4.54 ms` | **`4.75 ms`** |
 
 ## Quick Start
 

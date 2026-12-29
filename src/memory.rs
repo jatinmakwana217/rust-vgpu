@@ -213,6 +213,10 @@ pub struct Vram {
     next_id: u64,
     used_bytes: usize,
     slab_bytes: usize,
+    peak_used_bytes: usize,
+    peak_resident_bytes: usize,
+    total_allocs: u64,
+    total_frees: u64,
 }
 
 impl Vram {
@@ -230,6 +234,10 @@ impl Vram {
             next_id: 1,
             used_bytes: 0,
             slab_bytes: 0,
+            peak_used_bytes: 0,
+            peak_resident_bytes: 0,
+            total_allocs: 0,
+            total_frees: 0,
         }
     }
 
@@ -284,6 +292,32 @@ impl Vram {
 
     pub fn alloc_count(&self) -> usize {
         self.live_allocs.len()
+    }
+
+    pub fn peak_used_bytes(&self) -> usize {
+        self.peak_used_bytes
+    }
+
+    pub fn peak_resident_bytes(&self) -> usize {
+        self.peak_resident_bytes
+    }
+
+    pub fn total_allocs(&self) -> u64 {
+        self.total_allocs
+    }
+
+    pub fn total_frees(&self) -> u64 {
+        self.total_frees
+    }
+
+    /// Returns free-space fragmentation in `[0.0, 1.0]` (`0.0` = one contiguous free block).
+    pub fn fragmentation_ratio(&self) -> f32 {
+        let total_free = self.free_bytes();
+        if total_free == 0 || self.free_blocks.len() <= 1 {
+            return 0.0;
+        }
+        let largest = self.free_blocks.iter().map(|b| b.size).max().unwrap_or(0);
+        1.0 - (largest as f32 / total_free as f32)
     }
 
     /// Reserves `size` virtual bytes backed lazily by 2 MiB sparse pages.
@@ -346,6 +380,10 @@ impl Vram {
         self.next_id += 1;
         self.live_allocs.push((id, aligned_start, size, kind));
         self.used_bytes += size;
+        self.total_allocs += 1;
+        if self.used_bytes > self.peak_used_bytes {
+            self.peak_used_bytes = self.used_bytes;
+        }
 
         match kind {
             BufferKind::Paged => {
@@ -356,6 +394,10 @@ impl Vram {
                 self.slab_bytes += slab.allocated_bytes();
                 self.slabs.insert(id, slab);
             }
+        }
+        let resident = self.resident_bytes();
+        if resident > self.peak_resident_bytes {
+            self.peak_resident_bytes = resident;
         }
 
         Ok(BufferHandle {
@@ -584,6 +626,7 @@ impl Vram {
 
         let (id, offset, size, kind) = self.live_allocs.remove(pos);
         self.used_bytes -= size;
+        self.total_frees += 1;
         self.free_blocks.push(FreeBlock { offset, size });
         self.free_blocks.sort_by_key(|b| b.offset);
 

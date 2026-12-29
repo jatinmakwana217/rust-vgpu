@@ -947,15 +947,24 @@ pub fn matvec_q8_packed(
     });
 }
 
-/// Parallel ReLU: `data[i] = max(0, data[i])`.
+/// Parallel ReLU: `data[i] = max(0, data[i])` using AVX2 `_mm256_max_ps` when available.
 pub fn relu_inplace(data: &mut [f32], sm_count: usize) {
     if data.is_empty() {
         return;
     }
-    let chunk = data.len().div_ceil(sm_count.max(1));
+    let caps = SimdCaps::detect();
+    let workers = sm_count.max(1).min(data.len().div_ceil(4096));
+    let chunk = data.len().div_ceil(workers);
     std::thread::scope(|scope| {
         for part in data.chunks_mut(chunk) {
             scope.spawn(move || {
+                #[cfg(target_arch = "x86_64")]
+                if caps.avx2 {
+                    // SAFETY: runtime check confirmed AVX2 support.
+                    unsafe { relu_avx2(part) };
+                    return;
+                }
+                let _ = caps;
                 for v in part {
                     if *v < 0.0 {
                         *v = 0.0;
@@ -964,6 +973,29 @@ pub fn relu_inplace(data: &mut [f32], sm_count: usize) {
             });
         }
     });
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn relu_avx2(data: &mut [f32]) {
+    use std::arch::x86_64::*;
+    let zero = _mm256_setzero_ps();
+    let n = data.len();
+    let mut i = 0usize;
+    while i + 8 <= n {
+        // SAFETY: bounds checked by `i + 8 <= n`.
+        unsafe {
+            let v = _mm256_loadu_ps(data.as_ptr().add(i));
+            _mm256_storeu_ps(data.as_mut_ptr().add(i), _mm256_max_ps(v, zero));
+        }
+        i += 8;
+    }
+    while i < n {
+        if data[i] < 0.0 {
+            data[i] = 0.0;
+        }
+        i += 1;
+    }
 }
 
 /// Parallel GELU activation (tanh approximation used in Transformers/LLMs).
@@ -1336,34 +1368,78 @@ unsafe fn dot_q4_0_q8_avx2(a_q8: &[i8], a_scales: &[f32], w_row: &[BlockQ4_0]) -
     }
 }
 
-/// Hardware-accelerated batch `f32 -> f16` conversion using `F16C` (`_mm256_cvtps_ph`)
-/// when available, with safe portable fallback.
+/// Hardware-accelerated parallel batch `f32 -> f16` conversion using `F16C` (`_mm256_cvtps_ph`)
+/// across all virtual SMs, with safe portable fallback.
 pub fn f32_to_f16_slice(src: &[f32], dst: &mut [u16]) {
     let n = src.len().min(dst.len());
-    #[cfg(target_arch = "x86_64")]
-    if SimdCaps::detect().f16c && std::arch::is_x86_feature_detected!("avx") {
-        // SAFETY: runtime check confirmed AVX + F16C.
-        unsafe { f32_to_f16_f16c(&src[..n], &mut dst[..n]) };
+    if n == 0 {
         return;
     }
-    for i in 0..n {
-        dst[i] = crate::precision::f32_to_f16(src[i]);
-    }
+    let sms = std::thread::available_parallelism()
+        .map(|v| v.get())
+        .unwrap_or(1);
+    let workers = sms.min(n.div_ceil(16_384)).max(1);
+    let chunk = n.div_ceil(workers).div_ceil(8) * 8;
+    #[cfg(target_arch = "x86_64")]
+    let has_f16c = SimdCaps::detect().f16c && std::arch::is_x86_feature_detected!("avx");
+    #[cfg(not(target_arch = "x86_64"))]
+    let has_f16c = false;
+
+    std::thread::scope(|scope| {
+        for (ti, d_part) in dst[..n].chunks_mut(chunk).enumerate() {
+            let start = ti * chunk;
+            let s_part = &src[start..start + d_part.len()];
+            scope.spawn(move || {
+                #[cfg(target_arch = "x86_64")]
+                if has_f16c {
+                    // SAFETY: runtime check confirmed AVX + F16C.
+                    unsafe { f32_to_f16_f16c(s_part, d_part) };
+                    return;
+                }
+                let _ = has_f16c;
+                for i in 0..d_part.len() {
+                    d_part[i] = crate::precision::f32_to_f16(s_part[i]);
+                }
+            });
+        }
+    });
 }
 
-/// Hardware-accelerated batch `f16 -> f32` conversion using `F16C` (`_mm256_cvtph_ps`)
-/// when available, with safe portable fallback.
+/// Hardware-accelerated parallel batch `f16 -> f32` conversion using `F16C` (`_mm256_cvtph_ps`)
+/// across all virtual SMs, with safe portable fallback.
 pub fn f16_to_f32_slice(src: &[u16], dst: &mut [f32]) {
     let n = src.len().min(dst.len());
-    #[cfg(target_arch = "x86_64")]
-    if SimdCaps::detect().f16c && std::arch::is_x86_feature_detected!("avx") {
-        // SAFETY: runtime check confirmed AVX + F16C.
-        unsafe { f16_to_f32_f16c(&src[..n], &mut dst[..n]) };
+    if n == 0 {
         return;
     }
-    for i in 0..n {
-        dst[i] = crate::precision::f16_to_f32(src[i]);
-    }
+    let sms = std::thread::available_parallelism()
+        .map(|v| v.get())
+        .unwrap_or(1);
+    let workers = sms.min(n.div_ceil(16_384)).max(1);
+    let chunk = n.div_ceil(workers).div_ceil(8) * 8;
+    #[cfg(target_arch = "x86_64")]
+    let has_f16c = SimdCaps::detect().f16c && std::arch::is_x86_feature_detected!("avx");
+    #[cfg(not(target_arch = "x86_64"))]
+    let has_f16c = false;
+
+    std::thread::scope(|scope| {
+        for (ti, d_part) in dst[..n].chunks_mut(chunk).enumerate() {
+            let start = ti * chunk;
+            let s_part = &src[start..start + d_part.len()];
+            scope.spawn(move || {
+                #[cfg(target_arch = "x86_64")]
+                if has_f16c {
+                    // SAFETY: runtime check confirmed AVX + F16C.
+                    unsafe { f16_to_f32_f16c(s_part, d_part) };
+                    return;
+                }
+                let _ = has_f16c;
+                for i in 0..d_part.len() {
+                    d_part[i] = crate::precision::f16_to_f32(s_part[i]);
+                }
+            });
+        }
+    });
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -1406,4 +1482,183 @@ unsafe fn f16_to_f32_f16c(src: &[u16], dst: &mut [f32]) {
         dst[i] = crate::precision::f16_to_f32(src[i]);
         i += 1;
     }
+}
+
+/// AVX2+FMA accelerated `f32` dot product with safe portable fallback.
+pub fn dot_f32(a: &[f32], b: &[f32]) -> f32 {
+    let n = a.len().min(b.len());
+    #[cfg(target_arch = "x86_64")]
+    if SimdCaps::detect().has_avx2_fma() && n >= 8 {
+        // SAFETY: runtime check confirmed AVX2 + FMA.
+        return unsafe { dot_f32_avx2(&a[..n], &b[..n]) };
+    }
+    a[..n].iter().zip(b[..n].iter()).map(|(&x, &y)| x * y).sum()
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn dot_f32_avx2(a: &[f32], b: &[f32]) -> f32 {
+    use std::arch::x86_64::*;
+    let n = a.len();
+    let mut acc0 = _mm256_setzero_ps();
+    let mut acc1 = _mm256_setzero_ps();
+    let mut i = 0usize;
+    while i + 16 <= n {
+        // SAFETY: bounds verified by `i + 16 <= n`.
+        unsafe {
+            let a0 = _mm256_loadu_ps(a.as_ptr().add(i));
+            let b0 = _mm256_loadu_ps(b.as_ptr().add(i));
+            acc0 = _mm256_fmadd_ps(a0, b0, acc0);
+            let a1 = _mm256_loadu_ps(a.as_ptr().add(i + 8));
+            let b1 = _mm256_loadu_ps(b.as_ptr().add(i + 8));
+            acc1 = _mm256_fmadd_ps(a1, b1, acc1);
+        }
+        i += 16;
+    }
+    while i + 8 <= n {
+        // SAFETY: bounds verified by `i + 8 <= n`.
+        unsafe {
+            let av = _mm256_loadu_ps(a.as_ptr().add(i));
+            let bv = _mm256_loadu_ps(b.as_ptr().add(i));
+            acc0 = _mm256_fmadd_ps(av, bv, acc0);
+        }
+        i += 8;
+    }
+    let sum = _mm256_add_ps(acc0, acc1);
+    let mut lanes = [0.0f32; 8];
+    // SAFETY: `lanes` holds 8 `f32` elements (32 bytes).
+    unsafe { _mm256_storeu_ps(lanes.as_mut_ptr(), sum) };
+    let mut total: f32 = lanes.iter().sum();
+    while i < n {
+        total = a[i].mul_add(b[i], total);
+        i += 1;
+    }
+    total
+}
+
+/// Computes cosine similarity between two equal-length embedding vectors (`[-1.0, 1.0]`).
+pub fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
+    let dot = dot_f32(a, b);
+    let na = dot_f32(a, a).sqrt();
+    let nb = dot_f32(b, b).sqrt();
+    let denom = na * nb;
+    if denom > 1e-12 {
+        (dot / denom).clamp(-1.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+/// Parallel RAG vector search kernel: scores `query[dim]` against `count` row-major vectors in `db[count * dim]`.
+pub fn batch_cosine_similarity(
+    query: &[f32],
+    db: &[f32],
+    out: &mut [f32],
+    count: usize,
+    dim: usize,
+    sm_count: usize,
+) {
+    assert_eq!(query.len(), dim);
+    assert_eq!(db.len(), count * dim);
+    assert_eq!(out.len(), count);
+    if count == 0 || dim == 0 {
+        return;
+    }
+    let q_norm = dot_f32(query, query).sqrt();
+    if q_norm <= 1e-12 {
+        out.fill(0.0);
+        return;
+    }
+    let workers = sm_count.max(1).min(count.div_ceil(16));
+    let chunk = count.div_ceil(workers);
+    std::thread::scope(|scope| {
+        for (wi, o_part) in out.chunks_mut(chunk).enumerate() {
+            let row_base = wi * chunk;
+            scope.spawn(move || {
+                for (j, dst) in o_part.iter_mut().enumerate() {
+                    let row = &db[(row_base + j) * dim..(row_base + j + 1) * dim];
+                    let v_norm = dot_f32(row, row).sqrt();
+                    *dst = if v_norm > 1e-12 {
+                        (dot_f32(query, row) / (q_norm * v_norm)).clamp(-1.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                }
+            });
+        }
+    });
+}
+
+/// Fused operator: `C (m×n) = GELU(A (m×k) * B (k×n) + bias[n])`.
+/// Combines our `6×16` AVX2+FMA packed SGEMM with fused bias add and GELU activation.
+#[allow(clippy::too_many_arguments)]
+pub fn matmul_bias_gelu(
+    a: &[f32],
+    b: &[f32],
+    bias: &[f32],
+    c: &mut [f32],
+    m: usize,
+    k: usize,
+    n: usize,
+    sm_count: usize,
+) {
+    assert_eq!(bias.len(), n);
+    matmul_f32(a, b, c, m, k, n, sm_count);
+    const SQRT_2_OVER_PI: f32 = 0.797_884_6;
+    let workers = sm_count.max(1).min(m);
+    let rows_per_worker = m.div_ceil(workers);
+    std::thread::scope(|scope| {
+        for c_chunk in c.chunks_mut(rows_per_worker * n) {
+            scope.spawn(move || {
+                for row in c_chunk.chunks_exact_mut(n) {
+                    for (dst, &bv) in row.iter_mut().zip(bias.iter()) {
+                        let x = *dst + bv;
+                        let inner = SQRT_2_OVER_PI * (x + 0.044_715 * x * x * x);
+                        *dst = 0.5 * x * (1.0 + inner.tanh());
+                    }
+                }
+            });
+        }
+    });
+}
+
+/// Parallel 3×3 single-channel image convolution (edge detection, blur, sharpen, emboss).
+pub fn conv2d_3x3(
+    input: &[f32],
+    output: &mut [f32],
+    width: usize,
+    height: usize,
+    kernel: &[f32; 9],
+    sm_count: usize,
+) {
+    assert_eq!(input.len(), width * height);
+    assert_eq!(output.len(), width * height);
+    if width == 0 || height == 0 {
+        return;
+    }
+    let workers = sm_count.max(1).min(height);
+    let rows_per_worker = height.div_ceil(workers);
+    std::thread::scope(|scope| {
+        for (wi, out_chunk) in output.chunks_mut(rows_per_worker * width).enumerate() {
+            let y_base = wi * rows_per_worker;
+            let h_count = out_chunk.len() / width;
+            scope.spawn(move || {
+                for ly in 0..h_count {
+                    let y = y_base + ly;
+                    let row_out = &mut out_chunk[ly * width..(ly + 1) * width];
+                    for x in 0..width {
+                        let mut acc = 0.0f32;
+                        for ky in 0..3 {
+                            let sy = (y as isize + ky as isize - 1).clamp(0, height as isize - 1) as usize;
+                            for kx in 0..3 {
+                                let sx = (x as isize + kx as isize - 1).clamp(0, width as isize - 1) as usize;
+                                acc = input[sy * width + sx].mul_add(kernel[ky * 3 + kx], acc);
+                            }
+                        }
+                        row_out[x] = acc;
+                    }
+                }
+            });
+        }
+    });
 }

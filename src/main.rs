@@ -99,7 +99,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let info = gpu.info().clone();
-    println!("=== {} (v0.7.0) ===", info.name);
+    println!("=== {} (v0.9.0) ===", info.name);
     println!(
         "Virtual VRAM: {} ({} x 2 MiB pages) | Virtual SMs: {} | SIMD: {} | Warp: {}",
         info.vram_profile,
@@ -257,6 +257,78 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         best_slab_dt * 1000.0
     );
 
+    // 4b. Fused MatMul + Bias + GELU (512 x 512 x 512)
+    let fn_dim = 512usize;
+    let fa_host = vec![0.05f32; fn_dim * fn_dim];
+    let fb_host = vec![0.04f32; fn_dim * fn_dim];
+    let fbias_host = vec![0.1f32; fn_dim];
+    let mut fc_host = vec![0.0f32; fn_dim * fn_dim];
+    let mut best_fused_dt = f64::INFINITY;
+    for _ in 0..3 {
+        let t0 = std::time::Instant::now();
+        vgpu::compute::matmul_bias_gelu(
+            &fa_host,
+            &fb_host,
+            &fbias_host,
+            &mut fc_host,
+            fn_dim,
+            fn_dim,
+            fn_dim,
+            info.sm_count,
+        );
+        best_fused_dt = best_fused_dt.min(t0.elapsed().as_secs_f64());
+    }
+    let fused_gflops =
+        (2.0 * (fn_dim as f64).powi(3) + 9.0 * (fn_dim * fn_dim) as f64) / best_fused_dt / 1e9;
+    println!(
+        "[FusedGELU] {fn_dim}x{fn_dim}x{fn_dim} MatMul+Bias+GELU: best {:.2} GFLOPS ({:.2} ms)",
+        fused_gflops,
+        best_fused_dt * 1000.0
+    );
+
+    // 4c. Parallel Conv2D 3x3 (512 x 512)
+    let (cw, ch) = (512usize, 512usize);
+    let c_in: Vec<f32> = (0..cw * ch).map(|i| (i % 256) as f32 / 255.0).collect();
+    let mut c_out = vec![0.0f32; cw * ch];
+    let blur = [1.0 / 9.0; 9];
+    let mut best_conv_dt = f64::INFINITY;
+    for _ in 0..5 {
+        let t0 = std::time::Instant::now();
+        vgpu::compute::conv2d_3x3(&c_in, &mut c_out, cw, ch, &blur, info.sm_count);
+        best_conv_dt = best_conv_dt.min(t0.elapsed().as_secs_f64());
+    }
+    println!(
+        "[Conv2D3x3] {cw}x{ch} parallel 3x3 convolution: best {:.2} ms ({:.2} MPix/s)",
+        best_conv_dt * 1000.0,
+        (cw * ch) as f64 / best_conv_dt / 1e6
+    );
+
+    // 4d. AVX2+FMA Batch Cosine Similarity (1024 x 384 RAG vector search)
+    let (rcount, rdim) = (1024usize, 384usize);
+    let rquery: Vec<f32> = (0..rdim).map(|i| ((i % 31) as f32) * 0.03 - 0.4).collect();
+    let rdb: Vec<f32> = (0..rcount * rdim)
+        .map(|i| ((i % 43) as f32) * 0.02 - 0.4)
+        .collect();
+    let mut rscores = vec![0.0f32; rcount];
+    let mut best_cos_dt = f64::INFINITY;
+    for _ in 0..5 {
+        let t0 = std::time::Instant::now();
+        vgpu::compute::batch_cosine_similarity(
+            &rquery,
+            &rdb,
+            &mut rscores,
+            rcount,
+            rdim,
+            info.sm_count,
+        );
+        best_cos_dt = best_cos_dt.min(t0.elapsed().as_secs_f64());
+    }
+    println!(
+        "[CosineSim] {rcount}x{rdim} RAG batch search (AVX2+FMA): best {:.2} ms ({:.2}M vecs/s)",
+        best_cos_dt * 1000.0,
+        rcount as f64 / best_cos_dt / 1e6
+    );
+
     // -------------------------------------------------------------------------
     // 5. GQA Q8 vs Q4_0 Coding-Architecture Transformers (4x smaller KV-cache!)
     // -------------------------------------------------------------------------
@@ -380,12 +452,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         s.pixels_shaded
     );
     println!(
-        "VRAM: {:.2} MiB virtual used / {} capacity | {:.2} MiB physical RAM resident ({} paged, {} slab)",
+        "VRAM: {:.2} MiB virtual used / {} capacity | {:.2} MiB physical RAM resident ({} paged, {} slab) | peak: {:.2} MiB virt / {:.2} MiB phys | allocs/frees: {}/{} | frag: {:.2}%",
         gpu.vram.used_bytes() as f64 / (1024.0 * 1024.0),
         info.vram_profile,
         gpu.vram.resident_bytes() as f64 / (1024.0 * 1024.0),
         gpu.vram.resident_pages(),
-        gpu.vram.slab_count()
+        gpu.vram.slab_count(),
+        gpu.vram.peak_used_bytes() as f64 / (1024.0 * 1024.0),
+        gpu.vram.peak_resident_bytes() as f64 / (1024.0 * 1024.0),
+        gpu.vram.total_allocs(),
+        gpu.vram.total_frees(),
+        gpu.vram.fragmentation_ratio() * 100.0
     );
     println!("\nRun HTTP AI service with: cargo run --release -- --serve --port 8080 --profile 8gb");
     Ok(())
@@ -701,5 +778,102 @@ mod tests {
         assert_eq!(plus.cfg.n_kv_heads, 3);
         let out = plus.generate(&mut gpu, "fn main() {}", 4, 0.0).unwrap();
         assert_eq!(out.completion_tokens, 4);
+    }
+
+    #[test]
+    fn v090_relu_dot_cosine_sim_and_fused_kernels() {
+        // AVX2 ReLU
+        let mut r: Vec<f32> = (-20..25).map(|x| x as f32 * 0.5).collect();
+        compute::relu_inplace(&mut r, 2);
+        for (i, &val) in r.iter().enumerate() {
+            let orig = (i as i32 - 20) as f32 * 0.5;
+            let expected = orig.max(0.0);
+            assert!((val - expected).abs() < 1e-6);
+        }
+
+        // AVX2+FMA dot_f32 & cosine_similarity
+        let a: Vec<f32> = (0..137).map(|i| (i % 13) as f32 * 0.1 - 0.5).collect();
+        let b: Vec<f32> = (0..137).map(|i| (i % 17) as f32 * 0.1 - 0.7).collect();
+        let d_fast = compute::dot_f32(&a, &b);
+        let d_ref: f32 = a.iter().zip(b.iter()).map(|(x, y)| x * y).sum();
+        assert!((d_fast - d_ref).abs() < 1e-4, "{d_fast} vs {d_ref}");
+        assert!((compute::cosine_similarity(&a, &a) - 1.0).abs() < 1e-5);
+
+        let mut db = Vec::with_capacity(a.len() * 3);
+        db.extend_from_slice(&a);
+        db.extend_from_slice(&a.iter().map(|x| -x).collect::<Vec<_>>());
+        db.extend_from_slice(&b);
+        let mut scores = vec![0.0f32; 3];
+        compute::batch_cosine_similarity(&a, &db, &mut scores, 3, a.len(), 2);
+        assert!((scores[0] - 1.0).abs() < 1e-5);
+        assert!((scores[1] + 1.0).abs() < 1e-5);
+        assert!((scores[2] - compute::cosine_similarity(&a, &b)).abs() < 1e-5);
+
+        // Fused MatMul + Bias + GELU via CommandBuffer
+        let (m, k, n) = (17usize, 33usize, 19usize);
+        let ma: Vec<f32> = (0..m * k).map(|i| ((i % 11) as f32) * 0.05 - 0.25).collect();
+        let mb: Vec<f32> = (0..k * n).map(|i| ((i % 7) as f32) * 0.05 - 0.15).collect();
+        let bias: Vec<f32> = (0..n).map(|i| i as f32 * 0.02 - 0.1).collect();
+
+        let mut gpu = VirtualGpu::from_profile(VramProfile::Standard4GiB);
+        let ba = gpu.vram.alloc_f32_slab(m * k).unwrap();
+        let bb = gpu.vram.alloc_f32_slab(k * n).unwrap();
+        let bbias = gpu.vram.alloc_f32_slab(n).unwrap();
+        let bc = gpu.vram.alloc_f32_slab(m * n).unwrap();
+        gpu.vram.write_f32s(ba, &ma).unwrap();
+        gpu.vram.write_f32s(bb, &mb).unwrap();
+        gpu.vram.write_f32s(bbias, &bias).unwrap();
+        let mut cmd = CommandBuffer::new();
+        cmd.matmul_bias_gelu(ba, bb, bbias, bc, m, k, n);
+        gpu.submit(cmd).unwrap();
+        let fused = gpu.vram.read_f32s(bc, m * n).unwrap();
+
+        let mut ref_c = vec![0.0f32; m * n];
+        compute::matmul_f32(&ma, &mb, &mut ref_c, m, k, n, 2);
+        for i in 0..m {
+            for j in 0..n {
+                ref_c[i * n + j] += bias[j];
+            }
+        }
+        compute::gelu_inplace(&mut ref_c, 2);
+        for i in 0..m * n {
+            assert!(
+                (fused[i] - ref_c[i]).abs() < 1e-4,
+                "fused mismatch at {i}: {} vs {}",
+                fused[i],
+                ref_c[i]
+            );
+        }
+
+        // Parallel Conv2D 3x3 identity kernel
+        let (w, h) = (16usize, 12usize);
+        let img: Vec<f32> = (0..w * h).map(|i| i as f32).collect();
+        let mut out_img = vec![0.0f32; w * h];
+        let identity = [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0];
+        compute::conv2d_3x3(&img, &mut out_img, w, h, &identity, 2);
+        assert_eq!(out_img, img);
+    }
+
+    #[test]
+    fn vram_peak_and_fragmentation_telemetry() {
+        let mut gpu = VirtualGpu::from_profile(VramProfile::Compact64MiB);
+        let a = gpu.vram.alloc_f32_slab(1024 * 256).unwrap(); // 1 MiB
+        let b = gpu.vram.alloc_f32_slab(1024 * 256).unwrap(); // 1 MiB
+        let c = gpu.vram.alloc_f32_slab(1024 * 256).unwrap(); // 1 MiB
+        assert_eq!(gpu.vram.total_allocs(), 3);
+        assert_eq!(gpu.vram.total_frees(), 0);
+        assert!(gpu.vram.peak_used_bytes() >= 3 * 1024 * 1024);
+        assert!(gpu.vram.peak_resident_bytes() >= 3 * 1024 * 1024);
+
+        // Free middle block to create fragmentation
+        gpu.vram.free(b).unwrap();
+        assert_eq!(gpu.vram.total_frees(), 1);
+        assert!(gpu.vram.fragmentation_ratio() > 0.0);
+
+        gpu.vram.free(a).unwrap();
+        gpu.vram.free(c).unwrap();
+        assert_eq!(gpu.vram.used_bytes(), 0);
+        assert_eq!(gpu.vram.fragmentation_ratio(), 0.0);
+        assert!(gpu.vram.peak_used_bytes() >= 3 * 1024 * 1024);
     }
 }

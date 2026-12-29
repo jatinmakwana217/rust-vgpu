@@ -95,6 +95,16 @@ pub enum Command {
         k: usize,
         n: usize,
     },
+    /// Fused FP32 matrix multiply + bias + GELU activation: `c = gelu(a * b + bias)`.
+    MatMulBiasGelu {
+        a: BufferHandle,
+        b: BufferHandle,
+        bias: BufferHandle,
+        c: BufferHandle,
+        m: usize,
+        k: usize,
+        n: usize,
+    },
     Relu {
         buf: BufferHandle,
         count: usize,
@@ -215,6 +225,29 @@ impl CommandBuffer {
         self
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn matmul_bias_gelu(
+        &mut self,
+        a: BufferHandle,
+        b: BufferHandle,
+        bias: BufferHandle,
+        c: BufferHandle,
+        m: usize,
+        k: usize,
+        n: usize,
+    ) -> &mut Self {
+        self.commands.push(Command::MatMulBiasGelu {
+            a,
+            b,
+            bias,
+            c,
+            m,
+            k,
+            n,
+        });
+        self
+    }
+
     pub fn relu(&mut self, buf: BufferHandle, count: usize) -> &mut Self {
         self.commands.push(Command::Relu { buf, count });
         self
@@ -324,7 +357,7 @@ impl VirtualGpu {
         Self {
             info: DeviceInfo {
                 name: format!(
-                    "RustVGPU-8 ({vram_profile} Sparse+Slab, {})",
+                    "RustVGPU-9 ({vram_profile} Sparse+Slab, {})",
                     simd.summary()
                 ),
                 vram_bytes,
@@ -496,6 +529,48 @@ impl VirtualGpu {
                     }
                     self.stats.native_ops += 1;
                     self.stats.total_flops += (m as u64) * (n as u64) * (k as u64) * 2;
+                }
+                Command::MatMulBiasGelu {
+                    a,
+                    b,
+                    bias,
+                    c,
+                    m,
+                    k,
+                    n,
+                } => {
+                    let bias_v = self.vram.read_f32s(bias, n).map_err(|e| e.to_string())?;
+                    if a.kind == BufferKind::Slab
+                        && b.kind == BufferKind::Slab
+                        && c.kind == BufferKind::Slab
+                        && c.id != a.id
+                        && c.id != b.id
+                    {
+                        let (av, bv, cv) = self
+                            .vram
+                            .matmul_f32_slabs_mut(a, b, c)
+                            .map_err(|e| e.to_string())?;
+                        compute::matmul_bias_gelu(
+                            &av[..m * k],
+                            &bv[..k * n],
+                            &bias_v,
+                            &mut cv[..m * n],
+                            m,
+                            k,
+                            n,
+                            sms,
+                        );
+                        self.stats.zero_copy_ops += 1;
+                    } else {
+                        let av = self.vram.read_f32s(a, m * k).map_err(|e| e.to_string())?;
+                        let bv = self.vram.read_f32s(b, k * n).map_err(|e| e.to_string())?;
+                        let mut cv = vec![0.0f32; m * n];
+                        compute::matmul_bias_gelu(&av, &bv, &bias_v, &mut cv, m, k, n, sms);
+                        self.vram.write_f32s(c, &cv).map_err(|e| e.to_string())?;
+                    }
+                    self.stats.native_ops += 1;
+                    self.stats.total_flops +=
+                        (m as u64) * (n as u64) * (k as u64) * 2 + (m as u64) * (n as u64) * 9;
                 }
                 Command::Relu { buf, count } => {
                     if buf.kind == BufferKind::Slab {
