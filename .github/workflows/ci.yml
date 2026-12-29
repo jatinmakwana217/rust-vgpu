@@ -1,0 +1,64 @@
+name: CI & Model Smoke Check
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+    inputs:
+      run_benchmarks:
+        description: "Run full RustVGPU release benchmarks"
+        required: false
+        default: "true"
+
+jobs:
+  rust-vgpu:
+    name: Build, Test & Benchmark (Ubuntu x64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run unit tests
+        run: cargo test --verbose
+
+      - name: Build release binary
+        run: cargo build --release
+
+      - name: Run RustVGPU benchmarks (16 GiB profile)
+        if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_benchmarks == 'true'
+        run: ./target/release/vgpu --profile 16gb
+
+      - name: Upload release binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-vgpu-linux-x64
+          path: target/release/vgpu
+          if-no-files-found: error
+
+  gradio-check:
+    name: Gradio UI & Scripts Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Validate shell scripts syntax
+        run: bash -n start_ai.sh scripts/download_model.sh scripts/setup.sh
+
+      - name: Syntax-check Gradio app
+        run: python3 -m py_compile gradio_app/app.py
+
+      - name: Install Gradio deps & verify import
+        run: |
+          pip install -r gradio_app/requirements.txt
+          python3 -c "import sys; sys.path.insert(0, 'gradio_app'); import app; assert '<h1>Hi</h1>' in app.extract_code('\`\`\`html\n<h1>Hi</h1>\n\`\`\`', 'Web App (HTML/CSS/JS)')"

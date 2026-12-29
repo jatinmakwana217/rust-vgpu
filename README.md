@@ -12,9 +12,36 @@ Designed to model real GPU architecture while extracting high performance from o
     - **GPU Status**, **Live Benchmarks** (`SGEMM`, `Q8`, `Q4_0`, `F16C`, `VecFMA`), **Quick Chat**, and **Image Gen (RGBA Causal-MMDiT)**.
   - *Note:* `*.gradio.live` share links are temporary (up to 1 week, best effort, while the host VM runs).
 - **Permanent 24/7 Hosting (Free):** Deploy [`gradio_app/Dockerfile`](gradio_app/Dockerfile) to a free **Hugging Face Docker Space** (see [`gradio_app/SPACE_README.md`](gradio_app/SPACE_README.md)) so anyone can test it permanently at `https://<user>-<space>.hf.space`.
-- **Run Gradio locally:**
+
+## Full Setup From GitHub (Automatic Model Handling)
+
+> **Why isn't the 2 GB `.gguf` file committed inside Git?** GitHub rejects files over **100 MB** in Git repositories. Instead, this repo handles models **automatically** on first setup/launch by fetching `Qwen2.5-Coder` (`1.5b`, `3b`, or `7b`) and the `llama-server` runtime into the gitignored `models/` and `runtime/` folders.
+
+### Option A — 1-Command Clone & Run (Linux x86_64)
+```bash
+git clone https://github.com/jatinmakwana217/rust-vgpu.git
+cd rust-vgpu
+bash scripts/setup.sh     # builds RustVGPU, downloads llama-server + Qwen2.5-Coder-3B Q4_K_M, installs Gradio
+./start_ai.sh             # launches API on :8080 (auto-downloads model/runtime if missing)
+# In another terminal (or add GRADIO_SHARE=1 for a public link):
+GRADIO_SHARE=1 ./gradio_app/.venv/bin/python gradio_app/app.py
+```
+
+### Option B — GitHub Codespaces (1-Click in Browser)
+Click **Code → Codespaces → Create codespace on main** on GitHub. [`.devcontainer/devcontainer.json`](.devcontainer/devcontainer.json) automatically installs Rust + Python, runs `scripts/setup.sh`, and forwards ports **`8080`** (RustVGPU API) and **`7860`** (Gradio AI Coding Agent).
+
+### Option C — Docker Compose
+```bash
+MODEL_TIER=3b docker compose up --build
+```
+Models and runtime are cached in `./models` and `./runtime` volumes.
+
+### GitHub Actions CI
+Every push to `main` runs [`.github/workflows/ci.yml`](.github/workflows/ci.yml): `cargo test`, `cargo build --release`, live `16 GiB` benchmarks, shell script syntax checks, Gradio smoke tests, and uploads the compiled **`rust-vgpu-linux-x64`** binary artifact.
+
+- **Run Gradio manually:**
   ```bash
-  ./start_ai.sh &   # starts llama-server + RustVGPU-7 on :8080
+  ./start_ai.sh &   # starts llama-server + RustVGPU-8 on :8080
   pip install -r gradio_app/requirements.txt
   GRADIO_SHARE=1 python3 gradio_app/app.py
   ```

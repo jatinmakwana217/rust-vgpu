@@ -1,0 +1,32 @@
+{
+  "name": "RustVGPU + Qwen2.5-Coder Studio",
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
+  "features": {
+    "ghcr.io/devcontainers/features/rust:1": {
+      "version": "latest"
+    },
+    "ghcr.io/devcontainers/features/python:1": {
+      "version": "3.12"
+    }
+  },
+  "forwardPorts": [8080, 7860],
+  "portsAttributes": {
+    "8080": {
+      "label": "RustVGPU-8 API & Dashboard",
+      "onAutoForward": "notify"
+    },
+    "7860": {
+      "label": "Gradio AI Coding Agent",
+      "onAutoForward": "openPreview"
+    }
+  },
+  "postCreateCommand": "bash scripts/setup.sh",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "rust-lang.rust-analyzer",
+        "ms-python.python"
+      ]
+    }
+  }
+}

@@ -3,7 +3,8 @@ set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MODEL_TIER="${MODEL_TIER:-3b}"
-LLAMA_DIR="${LLAMA_DIR:-$DIR/runtime/llama-b13368}"
+LLAMA_TAG="${LLAMA_TAG:-b13368}"
+LLAMA_DIR="${LLAMA_DIR:-$DIR/runtime/llama-${LLAMA_TAG}}"
 PORT="${PORT:-8080}"
 LLAMA_PORT="${LLAMA_PORT:-8081}"
 PROFILE="${PROFILE:-16gb}"
@@ -32,6 +33,24 @@ esac
 MODEL="${MODEL:-$DEFAULT_MODEL}"
 ALIAS="${MODEL_ALIAS:-$DEFAULT_ALIAS}"
 
+# Auto-build binary if running from a fresh GitHub clone
+if [[ ! -x "$DIR/target/release/vgpu" ]]; then
+  echo "Release binary not found — building RustVGPU..."
+  (cd "$DIR" && cargo build --release)
+fi
+
+# Auto-download llama-server runtime if missing
+if [[ ! -x "$LLAMA_DIR/llama-server" ]]; then
+  echo "llama-server not found — downloading (${LLAMA_TAG})..."
+  mkdir -p "$DIR/runtime"
+  TMP_TAR="$DIR/runtime/llama.tar.gz"
+  curl -L --fail --progress-bar -o "$TMP_TAR" \
+    "https://github.com/ggml-org/llama.cpp/releases/download/${LLAMA_TAG}/llama-${LLAMA_TAG}-bin-ubuntu-x64.tar.gz"
+  tar -xzf "$TMP_TAR" -C "$DIR/runtime"
+  rm -f "$TMP_TAR"
+fi
+
+# Auto-download GGUF model if missing
 if [[ ! -f "$MODEL" ]]; then
   echo "Model not found at $MODEL — downloading tier '$MODEL_TIER'..."
   MODEL_TIER="$MODEL_TIER" "$DIR/scripts/download_model.sh" >/dev/null

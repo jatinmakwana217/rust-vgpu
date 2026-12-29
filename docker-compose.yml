@@ -1,0 +1,16 @@
+services:
+  rust-vgpu:
+    build: .
+    ports:
+      - "8080:8080"   # RustVGPU-8 OpenAI-compatible API & Dashboard
+      - "7860:7860"   # Gradio AI Coding Agent Studio
+    environment:
+      - MODEL_TIER=${MODEL_TIER:-3b}     # 1.5b | 3b | 7b
+      - PROFILE=${PROFILE:-16gb}         # 4gb | 8gb | 16gb
+      - CTX_SIZE=${CTX_SIZE:-8192}
+      - GRADIO_SHARE=${GRADIO_SHARE:-0}
+      - ALLOW_LOCAL_EXEC=${ALLOW_LOCAL_EXEC:-0}
+    volumes:
+      - ./models:/app/models
+      - ./runtime:/app/runtime
+    restart: unless-stopped
