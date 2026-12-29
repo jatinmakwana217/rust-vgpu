@@ -353,6 +353,8 @@ def get_status():
 | --- | --- |
 | **Virtual VRAM Profile** | `{s.get('vram_profile')}` (profiles: `{', '.join(s.get('vram_profiles_available', []))}`) |
 | **Physical RAM Resident** | `{mb(s.get('vram_physical_resident_bytes', 0))}` (paged: `{mb(s.get('vram_paged_bytes', 0))}`, slab: `{mb(s.get('vram_slab_bytes', 0))}`) |
+| **Peak VRAM (Virt / Phys)** | `{mb(s.get('vram_peak_used_bytes', 0))}` / `{mb(s.get('vram_peak_resident_bytes', 0))}` |
+| **Allocs / Frees / Frag** | `{s.get('vram_total_allocs', 0)}` / `{s.get('vram_total_frees', 0)}` / `{s.get('vram_fragmentation_ratio', 0.0) * 100:.2f}%` |
 | **Virtual SMs / Cores** | `{s.get('sm_count')}` |
 | **SIMD Instructions** | `{s.get('simd')}` |
 | **Quantization Modes** | `{', '.join(s.get('quantization', []))}` |
@@ -372,15 +374,18 @@ def run_benchmark():
         r = requests.post(f"{VGPU_URL}/v1/gpu/benchmark", timeout=120)
         r.raise_for_status()
         b = r.json()
-        md = f"""### Benchmark Results (`RustVGPU` live run)
+        md = f"""### Benchmark Results (`RustVGPU-9` live run)
 
 | Benchmark | Throughput | Latency | Notes |
 | --- | ---: | ---: | --- |
 | **SGEMM `1024×1024×1024` FP32** | **`{b.get('sgemm_1024_gflops', 0):.2f} GFLOPS`** | `{b.get('sgemm_1024_ms', 0):.2f} ms` | `6×16` packed AVX2+FMA |
 | **MatMulQ8 `512×512×512` INT8** | **`{b.get('matmul_q8_512_gops', 0):.2f} GOPS`** | `{b.get('matmul_q8_512_ms', 0):.2f} ms` | `4×` smaller weights |
 | **MatMulQ4_0 `512×512×512` 4-bit** | **`{b.get('matmul_q4_0_512_gops', 0):.2f} GOPS`** | `{b.get('matmul_q4_0_512_ms', 0):.2f} ms` | `{b.get('q4_0_compression_ratio', 7.11):.2f}×` smaller |
-| **F16C Convert (`4M` floats)** | **`{b.get('f16c_convert_4m_gbps', 0):.2f} GB/s`** | `{b.get('f16c_convert_4m_ms', 0):.2f} ms` | Hardware `F16C` |
+| **F16C Convert (`4M` floats)** | **`{b.get('f16c_convert_4m_gbps', 0):.2f} GB/s`** | `{b.get('f16c_convert_4m_ms', 0):.2f} ms` | Multi-SM hardware `F16C` |
 | **VecFMA (`4M` floats, `64 MiB`)** | **`{b.get('vec_fma_4m_gbps', 0):.2f} GB/s`** | `{b.get('vec_fma_4m_ms', 0):.2f} ms` | Zero-copy slab |
+| **Fused `MatMul+Bias+GELU` `512³`** | **`{b.get('fused_matmul_bias_gelu_512_gflops', 0):.2f} GFLOPS`** | `{b.get('fused_matmul_bias_gelu_512_ms', 0):.2f} ms` | Single-pass fused |
+| **Conv2D `3×3` (`512×512`)** | — | `{b.get('conv2d_3x3_512_ms', 0):.2f} ms` | Parallel 3×3 filter |
+| **RAG CosineSim (`1024×384`)** | — | `{b.get('batch_cosine_sim_1024x384_ms', 0):.2f} ms` | AVX2+FMA batch search |
 """
         return md, b
     except Exception as e:
