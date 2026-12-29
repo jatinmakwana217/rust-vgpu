@@ -26,3 +26,9 @@
 Thumbs.db
 .vscode/
 .idea/
+
+# Python virtual environment / cache
+.venv/
+gradio_app/.venv/
+__pycache__/
+*.pyc
