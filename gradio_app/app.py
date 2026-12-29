@@ -87,7 +87,7 @@ def fetch_models():
         ordered = upstream + [i for i in ids if i not in upstream]
         return ordered or ["rustvgpu-coder-mini-q4", "rustvgpu-coder-mini-q8"]
     except Exception:
-        return ["qwen2.5-coder-1.5b-instruct", "rustvgpu-coder-mini-q4", "rustvgpu-coder-mini-q8"]
+        return ["qwen2.5-coder-3b-instruct", "qwen2.5-coder-1.5b-instruct", "rustvgpu-coder-mini-q4", "rustvgpu-coder-mini-q8"]
 
 
 def extract_code(text: str, mode: str) -> str:
@@ -441,7 +441,7 @@ def build_ui():
                     label="Output Mode",
                 )
                 agent_model = gr.Dropdown(choices=models, value=models[0], label="Coding Model")
-                agent_max_tok = gr.Slider(256, 2048, value=1536, step=128, label="Max Tokens")
+                agent_max_tok = gr.Slider(256, 3072, value=2048, step=128, label="Max Tokens")
                 agent_temp = gr.Slider(0.0, 1.0, value=0.2, step=0.05, label="Temperature")
 
             agent_prompt = gr.Textbox(

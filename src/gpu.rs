@@ -324,7 +324,7 @@ impl VirtualGpu {
         Self {
             info: DeviceInfo {
                 name: format!(
-                    "RustVGPU-7 ({vram_profile} Sparse+Slab, {})",
+                    "RustVGPU-8 ({vram_profile} Sparse+Slab, {})",
                     simd.summary()
                 ),
                 vram_bytes,

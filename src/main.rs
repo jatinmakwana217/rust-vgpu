@@ -686,4 +686,20 @@ mod tests {
         let b64 = vgpu::png::base64_encode(&out.png_bytes[..9]);
         assert_eq!(b64.len(), 12);
     }
+
+    #[test]
+    fn coder_plus_q4_and_gguf_k_quants() {
+        assert_eq!(vgpu::GgmlType::from_u32(12), vgpu::GgmlType::Q4K);
+        assert_eq!(vgpu::GgmlType::from_u32(14), vgpu::GgmlType::Q6K);
+        assert_eq!(vgpu::GgmlType::Q4K.block_layout(), Some((256, 144)));
+        assert_eq!(vgpu::GgmlType::Q6K.block_layout(), Some((256, 210)));
+
+        let mut gpu = VirtualGpu::from_profile(VramProfile::Ultra16GiB);
+        let plus = Q8Transformer::init_coder_plus_q4(&mut gpu).unwrap();
+        assert_eq!(plus.cfg.n_layers, 6);
+        assert_eq!(plus.cfg.n_heads, 12);
+        assert_eq!(plus.cfg.n_kv_heads, 3);
+        let out = plus.generate(&mut gpu, "fn main() {}", 4, 0.0).unwrap();
+        assert_eq!(out.completion_tokens, 4);
+    }
 }

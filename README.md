@@ -6,9 +6,9 @@ Designed to model real GPU architecture while extracting high performance from o
 
 ## Live Gradio Tester & AI Coding Agent
 
-- **Live Demo (temporary Gradio share link):** https://232115ffc7ef4826be.gradio.live
+- **Live Demo (temporary Gradio share link):** https://eef6617254d63f853c.gradio.live
   - Tabs:
-    - **AI Coding Agent** — Generates **full single-file code** (`Web App HTML/CSS/JS`, `Python`, `Rust`, `JS Widget`) using live `Qwen2.5-Coder-1.5B-Instruct (Q4_0)`, shows editable syntax-highlighted code with one-click file download, renders HTML/CSS/JS inside a **live sandboxed `<iframe>` preview**, runs/compiles **Python & Rust** live, and supports **multi-turn refinement & error fixing**.
+    - **AI Coding Agent** — Generates **full single-file code** (`Web App HTML/CSS/JS`, `Python`, `Rust`, `JS Widget`, up to **`3,072` tokens**) using live **`Qwen2.5-Coder-3B-Instruct (Q4_K_M)`**, shows editable syntax-highlighted code with one-click file download, renders HTML/CSS/JS inside a **live sandboxed `<iframe>` preview**, runs/compiles **Python & Rust** live, and supports **multi-turn refinement & error fixing**.
     - **GPU Status**, **Live Benchmarks** (`SGEMM`, `Q8`, `Q4_0`, `F16C`, `VecFMA`), **Quick Chat**, and **Image Gen (RGBA Causal-MMDiT)**.
   - *Note:* `*.gradio.live` share links are temporary (up to 1 week, best effort, while the host VM runs).
 - **Permanent 24/7 Hosting (Free):** Deploy [`gradio_app/Dockerfile`](gradio_app/Dockerfile) to a free **Hugging Face Docker Space** (see [`gradio_app/SPACE_README.md`](gradio_app/SPACE_README.md)) so anyone can test it permanently at `https://<user>-<space>.hf.space`.
@@ -66,26 +66,28 @@ cargo run --release -- --serve --port 8080 --profile 16gb
 | **LLM GQA Q8 (`2.36M` params)** | — | — | `46.1 tok/s` | `33.1 tok/s` | `45.3 tok/s` | **`47.0 tok/s`** (`2.19 MiB` + `1.00 MiB` KV) |
 | **LLM GQA Q4_0 (`2.36M` params)** | — | — | — | — | `53.5 tok/s` | **`58.7 tok/s`** (`1.23 MiB` + `1.00 MiB` KV) |
 | **ImageDiT (`256×256`, 8-step RGBA)** | — | — | — | — | — | **`812.68 ms`** (`KV reused 7×`) |
-| **Real `Qwen2.5-Coder-1.5B` Q4_0** | — | — | — | — | — | **`15.9 tok/s`** gen / **`30.7 tok/s`** prompt |
+| **Real `Qwen2.5-Coder-1.5B` Q4_0** | — | — | — | — | — | `15.9 tok/s` gen / `30.7 tok/s` prompt |
+| **Real `Qwen2.5-Coder-3B` Q4_K_M** | — | — | — | — | — | **`10.1 tok/s` gen / `25.8 tok/s` prompt** *(v0.8.0 default, `8192` ctx)* |
 | **3D Lit Cube (`512×512`)** | `30.06 ms` | `4.63 ms` | `4.73 ms` | `4.54 ms` | `4.97 ms` | **`4.54 ms`** |
 
 ## Quick Start
 
 ```bash
-# Run all unit tests (12/12)
+# Run all unit tests (13/13)
 cargo test
 
 # Run full benchmark suite (4 GiB, 8 GiB, or 16 GiB profile)
 cargo run --release -- --profile 16gb
 
-# Inspect any real .gguf coding model header & tensor table
-cargo run --release -- --inspect-gguf models/qwen2.5-coder-1.5b-instruct-q4_0.gguf
+# Inspect any real .gguf coding model header & tensor table (supports F32/F16/Q4_0/Q8_0/Q2_K..Q6_K)
+cargo run --release -- --inspect-gguf models/qwen2.5-coder-3b-instruct-q4_k_m.gguf
 
-# Start the standalone RustVGPU-7 web dashboard & API (no external models required)
-cargo run --release -- --serve --port 8080 --profile 16gb
-
-# Start RustVGPU-7 paired with local Qwen2.5-Coder-1.5B-Instruct (Q4_0) via llama-server
+# Start RustVGPU-8 paired with local Qwen2.5-Coder-3B-Instruct (Q4_K_M, 8192 ctx)
 ./start_ai.sh
+
+# Switch model tiers easily: 1.5b (fastest), 3b (default balanced), or 7b (best quality)
+MODEL_TIER=1.5b ./start_ai.sh
+MODEL_TIER=7b   ./start_ai.sh
 ```
 
 > **Note:** Large downloaded weights (`models/*.gguf`) and the `runtime/` binary folder are excluded from git via `.gitignore`.

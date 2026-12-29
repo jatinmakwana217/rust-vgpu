@@ -63,6 +63,22 @@ impl TransformerConfig {
         }
     }
 
+    /// Upgraded 6-layer GQA `Q4_0` coding-architecture preset (dim=384, GQA 12/3, 1024 ctx).
+    pub fn coder_plus_q4() -> Self {
+        Self {
+            vocab_size: 256,
+            dim: 384,
+            hidden_dim: 768,
+            n_layers: 6,
+            n_heads: 12,
+            n_kv_heads: 3,
+            max_seq_len: 1024,
+            norm_eps: 1e-5,
+            rope_theta: 10_000.0,
+            weight_format: WeightFormat::Q4_0,
+        }
+    }
+
     pub fn head_dim(&self) -> usize {
         self.dim / self.n_heads
     }
@@ -148,6 +164,12 @@ impl Q8Transformer {
     pub fn init_coder_mini_q4(gpu: &mut VirtualGpu) -> Result<Self, String> {
         let cfg = TransformerConfig::coder_mini_q4();
         Self::init_deterministic(gpu, cfg, "rustvgpu-coder-mini-q4", true)
+    }
+
+    /// Initializes the upgraded 6-layer GQA `Q4_0` coding-architecture preset (dim=384, GQA 12/3, 1024 ctx).
+    pub fn init_coder_plus_q4(gpu: &mut VirtualGpu) -> Result<Self, String> {
+        let cfg = TransformerConfig::coder_plus_q4();
+        Self::init_deterministic(gpu, cfg, "rustvgpu-coder-plus-q4", true)
     }
 
     pub fn init_deterministic(

@@ -91,7 +91,7 @@ pub fn serve(
     let listener = TcpListener::bind(bind_addr)
         .map_err(|e| format!("failed to bind {bind_addr}: {e}"))?;
 
-    println!("=== RustVGPU-7 AI Service Listening ===");
+    println!("=== RustVGPU-8 AI Service Listening ===");
     println!("Address : http://{bind_addr}");
     println!("Health  : http://{bind_addr}/health");
     println!("Status  : http://{bind_addr}/v1/gpu/status");
@@ -153,7 +153,7 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<ServerState>>) -> s
     match (method.as_str(), clean_path) {
         ("GET", "/") => send_response(&mut stream, 200, "text/html; charset=utf-8", DASHBOARD_HTML),
         ("GET", "/health") => {
-            send_response(&mut stream, 200, "application/json", r#"{"status":"ok","service":"rustvgpu","version":"0.7.0"}"#)
+            send_response(&mut stream, 200, "application/json", r#"{"status":"ok","service":"rustvgpu","version":"0.8.0"}"#)
         }
         ("GET", "/v1/models") => {
             let guard = state.lock().unwrap();
@@ -304,7 +304,7 @@ fn build_status_json(st: &ServerState) -> String {
         concat!(
             "{{",
             "\"device\":\"{}\",",
-            "\"version\":\"0.7.0\",",
+            "\"version\":\"0.8.0\",",
             "\"vram_profile\":\"{}\",",
             "\"vram_profiles_available\":[\"4 GiB\",\"8 GiB\",\"16 GiB\"],",
             "\"vram_capacity_bytes\":{},",
@@ -908,7 +908,7 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>RustVGPU-7 AI Service</title>
+<title>RustVGPU-8 AI Service</title>
 <style>
   :root { color-scheme: dark; --bg:#0b0f17; --card:#131a26; --border:#233044; --text:#e6edf7; --muted:#8fa3bf; --accent:#4da3ff; --ok:#38d39f; }
   body { margin:0; font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; background:var(--bg); color:var(--text); }
@@ -934,7 +934,7 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
 <div class="wrap">
   <div class="row">
     <div>
-      <h1>RustVGPU-7 AI Service</h1>
+      <h1>RustVGPU-8 AI Service</h1>
       <div class="sub">Zero-dependency Rust virtual GPU + GQA Q4/Q8 LLM + <code>Qwen-Image-2.1</code> Causal-MMDiT RGBA Pipeline</div>
     </div>
     <span class="pill" id="health">checking…</span>
@@ -999,7 +999,7 @@ async function loadStatus() {
   } catch (e) { document.getElementById('health').textContent = 'OFFLINE'; }
 }
 document.getElementById('imgBtn').onclick = async (e) => {
-  e.target.disabled = true; document.getElementById('imgOut').textContent = 'Denoising via Euler Flow Matching on RustVGPU-7…';
+  e.target.disabled = true; document.getElementById('imgOut').textContent = 'Denoising via Euler Flow Matching on RustVGPU-8…';
   const r = await fetch('/v1/images/generations', {
     method:'POST', headers:{'Content-Type':'application/json'},
     body: JSON.stringify({
@@ -1020,7 +1020,7 @@ document.getElementById('imgBtn').onclick = async (e) => {
   e.target.disabled = false; loadStatus();
 };
 document.getElementById('benchBtn').onclick = async (e) => {
-  e.target.disabled = true; document.getElementById('benchOut').textContent = 'Running on RustVGPU-7…';
+  e.target.disabled = true; document.getElementById('benchOut').textContent = 'Running on RustVGPU-8…';
   const r = await fetch('/v1/gpu/benchmark', { method:'POST' });
   document.getElementById('benchOut').textContent = JSON.stringify(await r.json(), null, 2);
   e.target.disabled = false; loadStatus();
